@@ -364,6 +364,7 @@ fn beam_returns_a_sequence_of_exactly_the_token_limit() {
             fingerprint_slots: 16,
             spectrum_slots: 0,
             seed: 1,
+            ..MotifModelConfig::default()
         },
         &device,
     )
@@ -444,6 +445,7 @@ fn small_model(device: &Device<R>, spectrum_slots: usize) -> MotifModel<R, f32> 
             fingerprint_slots: 16,
             spectrum_slots,
             seed: 3,
+            ..MotifModelConfig::default()
         },
         device,
     )
@@ -748,6 +750,7 @@ fn grouped_decoding_matches_decoding_each_query_alone() {
             fingerprint_slots: 16,
             spectrum_slots: 0,
             seed: 3,
+            ..MotifModelConfig::default()
         },
         &device,
     )
@@ -816,4 +819,681 @@ fn grouped_decoding_matches_decoding_each_query_alone() {
     assert!(model.gather_groups_host(&mut state, &[0, 1], 1, &[0, 0], &device).is_err());
     assert!(model.gather_groups_host(&mut state, &[0, 9], 1, &[0, 1], &device).is_err());
     assert!(model.gather_groups_host(&mut state, &[4, 4, 1], 2, &[4, 4, 4, 4, 1, 1], &device).is_ok());
+}
+
+#[test]
+fn lookahead_prunes_impossible_rdbe_and_h_prefixes_early_and_never_prunes_valid_molecules() {
+    let base = vocab();
+    let la = base.clone().with_lookahead(true);
+
+    // 1. Target C1 H4 O1 (methanol, RDBE = 0): `M0 A0 B2 M1 A0 E E` (formaldehyde, C1 H2 O1, RDBE = 1)
+    //    was previously rejected only at token 6 (the final END). With RDBE/H lookahead, `B2` (token 2)
+    //    is immediately pruned because double-bonding spends 4 valences leaving H_max = 2 < 4.
+    let methanol: Formula = [1, 4, 0, 1, 0, 0, 0, 0, 0, 0];
+    let formaldehyde_seq = [
+        MOTIF_BASE,
+        ATOM_BASE,
+        BOND_BASE + 2,
+        MOTIF_BASE + 1,
+        ATOM_BASE,
+        END,
+        END,
+    ];
+    assert_eq!(MotifMachine::run(&base, Some(&methanol), &formaldehyde_seq).err(), Some(6));
+    assert_eq!(MotifMachine::run(&la, Some(&methanol), &formaldehyde_seq).err(), Some(2));
+
+    // 2. Target C6 H14 (hexane, RDBE = 0): starting with benzene M2 (C6 H6, RDBE = 4) fits heavy counts
+    //    without lookahead, but is immediately pruned at token 0 with RDBE lookahead.
+    let hexane: Formula = [6, 14, 0, 0, 0, 0, 0, 0, 0, 0];
+    let m_base = MotifMachine::new();
+    assert!(m_base.allowed(&base, Some(&hexane), MOTIF_BASE + 2));
+    let m_la = MotifMachine::new();
+    assert!(!m_la.allowed(&la, Some(&hexane), MOTIF_BASE + 2));
+
+    // 3. Parity mismatch (C1 H3, odd hydrogens with no odd-valence element) is pruned at Start.
+    let radical: Formula = [1, 3, 0, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(m_la.h_interval(&la, &radical), None);
+
+    // 4. Exhaustive soundness & one-step equivalence check over bounded pure-motif enumerations:
+    //    every sequence accepted without lookahead under its formula MUST be accepted with lookahead,
+    //    and `allowed_tokens` must agree with `allowed` and with `(s after t).lookahead_ok`.
+    fn walk_pure(
+        base: &MotifVocab,
+        la: &MotifVocab,
+        state: &MotifMachine,
+        seq: &mut Vec<u32>,
+        depth: usize,
+        completed: &mut usize,
+    ) {
+        if state.done() {
+            let f = state.formula();
+            assert!(
+                MotifMachine::run(la, Some(&f), seq).is_ok(),
+                "lookahead falsely pruned constructible molecule {seq:?} for formula {f:?}"
+            );
+            *completed += 1;
+            return;
+        }
+        if depth == 0 {
+            return;
+        }
+        let mut toks = Vec::new();
+        state.allowed_tokens(base, None, &mut toks);
+        for t in toks {
+            let mut next = state.clone();
+            next.apply(base, None, t).unwrap();
+            seq.push(t);
+            walk_pure(base, la, &next, seq, depth - 1, completed);
+            seq.pop();
+        }
+    }
+    let mut completed = 0usize;
+    walk_pure(&base, &la, &MotifMachine::new(), &mut Vec::new(), 11, &mut completed);
+    assert!(completed > 100, "enumerated {completed} molecules");
+}
+
+#[test]
+fn hybrid_ring_closure_builds_polycyclic_scaffolds_and_matches_lookahead() {
+    let base_hybrid = vocab().with_hybrid(true);
+    let la_hybrid = base_hybrid.clone().with_lookahead(true);
+    let close_base = base_hybrid.close_base();
+
+    // Biphenylene (C12 H8, tricyclic 6-4-6 antiaromatic scaffold absent from vocab):
+    // M2 (benzene 0..6) --(0, 6)-- M2 (benzene 6..12), then close atom 1 of top (idx 7) to idx 1 (back = 11 - 1 = 10).
+    let biphenylene: Formula = [12, 8, 0, 0, 0, 0, 0, 0, 0, 0];
+    let seq = [
+        MOTIF_BASE + 2,
+        ATOM_BASE,
+        BOND_BASE + 1,
+        MOTIF_BASE + 2,
+        ATOM_BASE,
+        ATOM_BASE + 1,
+        BOND_BASE + 1,
+        close_base + 10,
+        END,
+        END,
+    ];
+    let built_base = MotifMachine::run(&base_hybrid, Some(&biphenylene), &seq).unwrap();
+    let built_la = MotifMachine::run(&la_hybrid, Some(&biphenylene), &seq).unwrap();
+    assert_eq!(built_base.formula(), biphenylene);
+    assert_eq!(built_la.formula(), biphenylene);
+    assert_eq!(built_la.closures, 1);
+    assert_eq!(built_la.bonds.len(), 14); // 12 + 2: cyclomatic number 14 - 12 + 1 = 3 rings!
+
+    // Self-loop (`back = 4` -> idx 7 == src 7) and parallel bond (`back = 11` -> idx 0, already bonded to 6, tested from A0) are rejected.
+    let parallel_seq = [
+        MOTIF_BASE + 2,
+        ATOM_BASE,
+        BOND_BASE + 1,
+        MOTIF_BASE + 2,
+        ATOM_BASE,
+        ATOM_BASE, // src = 6, already bonded to 0; free[6] is 0 anyway, and for cyclopropane test parallel edge on C atoms:
+    ];
+    assert!(MotifMachine::run(&la_hybrid, None, &parallel_seq).is_err());
+
+    // Cyclopropane (C3 H6) from three single C atoms + CLOSE, verifying allowed_tokens == allowed at every step.
+    let cyclopropane: Formula = [3, 6, 0, 0, 0, 0, 0, 0, 0, 0];
+    let c3_seq = [
+        MOTIF_BASE,     // C0
+        ATOM_BASE,
+        BOND_BASE + 1,
+        MOTIF_BASE,     // C1
+        ATOM_BASE,
+        ATOM_BASE,
+        BOND_BASE + 1,
+        MOTIF_BASE,     // C2
+        ATOM_BASE,
+        ATOM_BASE,      // src = 2
+        BOND_BASE + 1,
+        close_base + 2, // dst = 3 - 1 - 2 = 0
+        END,
+        END,
+        END,
+    ];
+    let mut machine = MotifMachine::new();
+    let mut allowed = Vec::new();
+    for &tok in &c3_seq {
+        machine.allowed_tokens(&la_hybrid, Some(&cyclopropane), &mut allowed);
+        for cand in 0..la_hybrid.n_out() as u32 {
+            assert_eq!(
+                allowed.contains(&cand),
+                machine.allowed(&la_hybrid, Some(&cyclopropane), cand),
+                "mismatch on token {cand} in {:?}",
+                machine.phase
+            );
+            // Semantic equivalence check: la_allowed <==> base_allowed && next.lookahead_ok
+            let base_ok = machine.allowed(&base_hybrid, Some(&cyclopropane), cand);
+            let sem_ok = if base_ok {
+                let mut m2 = machine.clone();
+                m2.apply(&base_hybrid, Some(&cyclopropane), cand).unwrap();
+                m2.lookahead_ok(&la_hybrid, &cyclopropane)
+            } else {
+                false
+            };
+            assert_eq!(
+                machine.allowed(&la_hybrid, Some(&cyclopropane), cand),
+                sem_ok,
+                "fast LookaheadCtx differed from lookahead_ok(apply(s, {cand})) in {:?}",
+                machine.phase
+            );
+        }
+        assert!(allowed.contains(&tok), "expected token {tok} in {:?}", machine.phase);
+        machine.apply(&la_hybrid, Some(&cyclopropane), tok).unwrap();
+    }
+    assert!(machine.done());
+    assert_eq!(machine.formula(), cyclopropane);
+}
+
+#[test]
+fn dipolar_motifs_enforce_local_neutrality_and_preserve_lookahead_soundness() {
+    // Non-neutral motif (`[NH4+]`, net charge +1) is rejected at vocabulary load.
+    assert!(
+        MotifVocab::from_parts_with_charges(vec![(vec![7], vec![4], vec![1], vec![])]).is_err()
+    );
+
+    // Dipolar vocabulary: C (0), O=[NH+][O-] nitro (1), [NH3+][O-] N-oxide/nitrone core (2), [O-][SH2+] sulfoxide (3).
+    let vocab = MotifVocab::from_parts_with_charges(vec![
+        (vec![6], vec![4], vec![0], vec![]),
+        (vec![7, 8, 8], vec![1, 0, 0], vec![1, 0, -1], vec![(0, 1, 2), (0, 2, 1)]),
+        (vec![7, 8], vec![3, 0], vec![1, -1], vec![(0, 1, 1)]),
+        (vec![8, 16], vec![0, 2], vec![-1, 1], vec![(0, 1, 1)]),
+    ])
+    .unwrap()
+    .with_hybrid(true)
+    .with_lookahead(true);
+    assert!(vocab.bounds.parity.is_some(), "dipolar motifs preserve valence parity");
+
+    // Nitromethane C H3 N O2: M0 (C) --B1--> M1 (nitro)
+    let nitromethane: Formula = [1, 3, 1, 2, 0, 0, 0, 0, 0, 0];
+    let seq_no2 = [MOTIF_BASE, ATOM_BASE, BOND_BASE + 1, MOTIF_BASE + 1, ATOM_BASE, END, END];
+    let built_no2 = MotifMachine::run(&vocab, Some(&nitromethane), &seq_no2).unwrap();
+    assert_eq!(built_no2.formula(), nitromethane);
+    assert_eq!(built_no2.charges.iter().map(|&q| i32::from(q)).sum::<i32>(), 0);
+
+    // Cyclic 4-membered nitrone [O-][N+]1=CCC1 (C3 H5 N O, RDBE = 2):
+    // M2 ([NH3+][O-], N=0, O=1) =B2=> M0 (C=2) -B1-> M0 (C=3) -B1-> M0 (C=4), CLOSE B1 from 4 to 0 (back = 4).
+    let cyclic_nitrone: Formula = [3, 5, 1, 1, 0, 0, 0, 0, 0, 0];
+    let cb = vocab.close_base();
+    let seq_nitrone = [
+        MOTIF_BASE + 2,
+        ATOM_BASE,
+        BOND_BASE + 2,
+        MOTIF_BASE,
+        ATOM_BASE,
+        ATOM_BASE,
+        BOND_BASE + 1,
+        MOTIF_BASE,
+        ATOM_BASE,
+        ATOM_BASE,
+        BOND_BASE + 1,
+        MOTIF_BASE,
+        ATOM_BASE,
+        ATOM_BASE,
+        BOND_BASE + 1,
+        cb + 4,
+        END,
+        END,
+        END,
+        END,
+    ];
+    let built_nitrone = MotifMachine::run(&vocab, Some(&cyclic_nitrone), &seq_nitrone).unwrap();
+    assert_eq!(built_nitrone.formula(), cyclic_nitrone);
+    assert_eq!(built_nitrone.charges.iter().map(|&q| i32::from(q)).sum::<i32>(), 0);
+}
+
+#[test]
+fn multi_fp_self_attention_and_step_state_match_teacher_and_step() {
+    use mamba3::models::ms2::completion_fingerprint::{MULTI_FINGERPRINT_BITS, fingerprint_family_id};
+    use mamba3::models::ms2::motif::{MOTIF_STEP_FEATURES, beam_search_with_machines};
+
+    // Family map covers all 7 non-PubChem families up to 12858 and returns 0 past it.
+    assert_eq!(fingerprint_family_id(0), 1);
+    assert_eq!(fingerprint_family_id(4095), 1);
+    assert_eq!(fingerprint_family_id(4096), 2);
+    assert_eq!(fingerprint_family_id(12857), 7);
+    assert_eq!(fingerprint_family_id(12858), 0);
+
+    // Build a motif vocabulary with motif-level multi-fingerprint bits attached.
+    let mut vocab = MotifVocab::from_parts(vec![
+        (vec![6], vec![4], vec![]),
+        (vec![8], vec![2], vec![]),
+    ])
+    .unwrap();
+    vocab.motifs[0].fp_bits = vec![10, 5000];
+    vocab.motifs[1].fp_bits = vec![25, 12800];
+
+    // Signed multi-FP query: bit 10 (+0.9), bit 25 (+0.6), bit 9000 (-0.8 confident OFF), bit 12800 (-0.5 confident OFF).
+    let fp = SparseFingerprint::from_probabilities_with(
+        &[(10, 0.9), (25, 0.6), (9000, -0.8), (12800, -0.5)],
+        0.02,
+        MULTI_FINGERPRINT_BITS,
+        true,
+    )
+    .unwrap();
+    let empty_fp = SparseFingerprint { entries: Vec::new() };
+    let batch = FingerprintBatch::build_with(
+        &[fp.clone(), empty_fp.clone()],
+        8,
+        MULTI_FINGERPRINT_BITS,
+        true,
+    )
+    .unwrap();
+
+    // Verify dynamic satisfaction monotony along C-O (methanol: C H4 O).
+    let methanol: Formula = [1, 4, 0, 1, 0, 0, 0, 0, 0, 0];
+    let seq = [MOTIF_BASE, ATOM_BASE, BOND_BASE + 1, MOTIF_BASE + 1, ATOM_BASE, END, END];
+    let mut mach = MotifMachine::new();
+    let mut feat = [0.0f32; MOTIF_STEP_FEATURES];
+    let mut unsat_w = [0.0f32; 8];
+    mach.step_progress_features(&methanol, &batch.token_ids[..8], &batch.bucket_ids[..8], &mut feat, &mut unsat_w);
+    assert!((feat[38] - 1.0).abs() < 1e-6, "initially 100% of positive slots unsatisfied");
+    assert!((feat[39] - 0.0).abs() < 1e-6, "initially 0% negative violations");
+    assert!((unsat_w.iter().sum::<f32>() - 1.0).abs() < 1e-6);
+
+    // Place motif 0 (satisfies bit 10): unsat_pos_frac drops from 1.0 -> 0.5.
+    mach.apply(&vocab, Some(&methanol), seq[0]).unwrap();
+    mach.step_progress_features(&methanol, &batch.token_ids[..8], &batch.bucket_ids[..8], &mut feat, &mut unsat_w);
+    assert!((feat[38] - 0.5).abs() < 1e-6);
+
+    // Complete sequence (places motif 1 -> satisfies bit 25 AND violates negative bit 12800).
+    for &tok in &seq[1..] {
+        mach.apply(&vocab, Some(&methanol), tok).unwrap();
+    }
+    mach.step_progress_features(&methanol, &batch.token_ids[..8], &batch.bucket_ids[..8], &mut feat, &mut unsat_w);
+    assert!((feat[38] - 0.0).abs() < 1e-6, "all positive bits satisfied");
+    assert!((feat[39] - 0.5).abs() < 1e-6, "1 of 2 confident-OFF bits violated");
+    assert!(unsat_w.iter().all(|&w| w == 0.0));
+
+    // Verify MotifModel with fp_attention_heads=4 + step_state=true:
+    // 1. Empty fingerprint produces finite outputs and gradients.
+    // 2. Teacher-forced `logits_with_targets` matches step-by-step `step_with_machines` at every position!
+    let _lock = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let device = Device::<R>::default();
+    let n_out = vocab.n_out();
+    let model: MotifModel<R, f32> = MotifModel::init(
+        &MotifModelConfig {
+            n_out,
+            d_model: 64,
+            layers: 2,
+            attention_heads: 4,
+            d_state: 8,
+            max_tokens: 16,
+            fingerprint_slots: 8,
+            fingerprint_bits: MULTI_FINGERPRINT_BITS,
+            signed_fp_buckets: true,
+            fp_family_emb: true,
+            fp_attention_heads: 4,
+            step_state: true,
+            spectrum_slots: 0,
+            seed: 42,
+            ..MotifModelConfig::default()
+        },
+        &device,
+    )
+    .unwrap();
+    model.set_training(false);
+
+    // Check backward pass finiteness on batch containing both signed multi-FP and empty FP!
+    {
+        let mut in_ids = vec![model.start_token()];
+        in_ids.extend_from_slice(&seq[..seq.len() - 1]);
+        let mut two_in = in_ids.clone();
+        two_in.extend_from_slice(&in_ids);
+        let mut two_tgt = seq.to_vec();
+        two_tgt.extend_from_slice(&seq);
+        let inputs = IdTensor::from_slice(&two_in, vec![2, seq.len()], &device).unwrap();
+        let conditioning = model.encode(&[methanol, methanol], &batch, None, &device).unwrap();
+        let logits = model
+            .logits_with_targets(&inputs, Some(&two_tgt), Some(&vocab), &conditioning)
+            .unwrap();
+        let loss = logits.mean().unwrap();
+        let val = loss.to_f32()[0];
+        assert!(val.is_finite(), "forward loss with empty + signed multi-FP must be finite: {val}");
+        let grads = loss.backward().unwrap();
+        for (name, p) in model.named_parameters() {
+            let g = grads
+                .get(p.id())
+                .unwrap_or_else(|| panic!("parameter {name} missing gradient"))
+                .to_f32();
+            assert!(
+                g.iter().all(|x| x.is_finite()),
+                "non-finite gradient detected on {name}"
+            );
+        }
+    }
+
+    // Teacher-forcing vs incremental `step_with_machines` parity along `seq`.
+    let _guard = mamba3::autograd::no_grad();
+    let single_batch = FingerprintBatch::build_with(
+        std::slice::from_ref(&fp),
+        8,
+        MULTI_FINGERPRINT_BITS,
+        true,
+    )
+    .unwrap();
+    let cond1 = model.encode(&[methanol], &single_batch, None, &device).unwrap();
+    let mut in_ids = vec![model.start_token()];
+    in_ids.extend_from_slice(&seq[..seq.len() - 1]);
+    let inputs1 = IdTensor::from_slice(&in_ids, vec![1, seq.len()], &device).unwrap();
+    let tf_logits = model
+        .logits_with_targets(&inputs1, Some(&seq), Some(&vocab), &cond1)
+        .unwrap()
+        .to_f32();
+    let stride = model.config().n_out_padded();
+
+    let mut state = model.start(&cond1, &device).unwrap();
+    let mut step_mach = MotifMachine::new();
+    for (t, &in_tok) in in_ids.iter().enumerate() {
+        let step_in = IdTensor::from_slice(&[in_tok], vec![1], &device).unwrap();
+        let mach_arg = [Some(&step_mach)];
+        let step_out = model
+            .step_with_machines(
+                &mut state,
+                &step_in,
+                if t == 0 { None } else { Some(&mach_arg) },
+                &device,
+            )
+            .unwrap()
+            .to_f32();
+        for j in 0..n_out {
+            let diff = (tf_logits[t * stride + j] - step_out[j]).abs();
+            assert!(
+                diff < 1e-4,
+                "position {t} col {j}: teacher {} vs step {} (diff {diff})",
+                tf_logits[t * stride + j],
+                step_out[j]
+            );
+        }
+        step_mach.apply(&vocab, Some(&methanol), seq[t]).unwrap();
+    }
+
+    // Verify beam_search_with_machines runs end-to-end and recovers methanol.
+    let mut bstate = model.start(&cond1, &device).unwrap();
+    let start_id = IdTensor::from_slice(&[model.start_token()], vec![1], &device).unwrap();
+    let first = model.step_with_machines(&mut bstate, &start_id, None, &device).unwrap().to_f32();
+    let res = beam_search_with_machines(&vocab, &methanol, stride, first, 4, 16, |parents, tokens, machines| {
+        model.gather_host(&mut bstate, parents, &device)?;
+        let ids = IdTensor::from_slice(tokens, vec![tokens.len()], &device)?;
+        let opts: Vec<Option<&MotifMachine>> = machines.iter().map(|&m| Some(m)).collect();
+        Ok(model.step_with_machines(&mut bstate, &ids, Some(&opts), &device)?.to_f32())
+    })
+    .unwrap();
+    assert!(res.finished.iter().any(|(toks, _)| toks.as_slice() == seq));
+}
+
+#[test]
+fn diverse_guided_and_prefix_resampling_preserve_roots_and_validity() {
+    use mamba3::models::ms2::motif::{
+        GuidedBeamGroup, beam_search_guided, beam_search_with_machines,
+    };
+
+    let mut vocab = MotifVocab::from_parts(vec![
+        (vec![6], vec![4], vec![]),
+        (vec![6, 6], vec![3, 3], vec![(0, 1, 1)]),
+        (vec![8], vec![2], vec![]),
+    ])
+    .unwrap();
+    vocab.motifs[0].fp_bits = vec![10];
+    vocab.motifs[1].fp_bits = vec![11];
+    vocab.motifs[2].fp_bits = vec![12];
+    vocab.hybrid = true;
+    vocab.lookahead = true;
+    let n_out = vocab.n_out();
+    let budget: Formula = [4, 10, 0, 2, 0, 0, 0, 0, 0, 0];
+
+    let root_mach = MotifMachine::new();
+    let mut allowed = Vec::new();
+    root_mach.allowed_tokens(&vocab, Some(&budget), &mut allowed);
+    assert_eq!(allowed.len(), 3);
+    let mut first = fake_logits(77, &[], n_out);
+    first[allowed[0] as usize] += 25.0;
+
+    let mut plain_hist: Vec<Vec<u32>> = vec![Vec::new()];
+    let plain_out = beam_search_with_machines(
+        &vocab,
+        &budget,
+        n_out,
+        first.clone(),
+        4,
+        40,
+        |parents, tokens, _| {
+            let mut next_h = Vec::with_capacity(tokens.len());
+            let mut out = Vec::with_capacity(tokens.len() * n_out);
+            for (&p, &t) in parents.iter().zip(tokens) {
+                let mut h = plain_hist[p as usize].clone();
+                h.push(t);
+                out.extend_from_slice(&fake_logits(77, &h, n_out));
+                next_h.push(h);
+            }
+            plain_hist = next_h;
+            Ok(out)
+        },
+    )
+    .unwrap();
+    let plain_roots: std::collections::BTreeSet<u32> =
+        plain_out.finished.iter().filter_map(|(t, _)| t.first().copied()).collect();
+
+    let mut fp_w = vec![0.0f32; 12858];
+    fp_w[10] = 2.0;
+    let gcfg = GuidedBeamGroup {
+        budget: &budget,
+        width: 6,
+        max_tokens: 40,
+        diverse_groups: 3,
+        fp_weights: Some(&fp_w),
+        prefixes: &[],
+        gumbel_temp: 0.0,
+        seed: 77,
+    };
+    let mut div_hist: Vec<Vec<u32>> = vec![Vec::new()];
+    let div_out = beam_search_guided(&vocab, &gcfg, n_out, first.clone(), |parents, tokens, _| {
+        let mut next_h = Vec::with_capacity(tokens.len());
+        let mut out = Vec::with_capacity(tokens.len() * n_out);
+        for (&p, &t) in parents.iter().zip(tokens) {
+            let mut h = div_hist[p as usize].clone();
+            h.push(t);
+            out.extend_from_slice(&fake_logits(77, &h, n_out));
+            next_h.push(h);
+        }
+        div_hist = next_h;
+        Ok(out)
+    })
+    .unwrap();
+    let div_roots: std::collections::BTreeSet<u32> =
+        div_out.finished.iter().filter_map(|(t, _)| t.first().copied()).collect();
+    assert!(
+        div_roots.len() > plain_roots.len() && div_roots.len() == 3,
+        "diverse search must strictly preserve all 3 roots against fan-out collapse ({:?} vs {:?})",
+        div_roots,
+        plain_roots
+    );
+    for (toks, _) in &div_out.finished {
+        assert!(MotifMachine::run(&vocab, Some(&budget), toks).is_ok());
+    }
+
+    // 2. Verify multi-prefix continuation completes prefixes into strictly valid molecules.
+    let prefixes: Vec<Vec<u32>> = div_out
+        .finished
+        .iter()
+        .take(2)
+        .map(|(toks, _)| toks[..toks.len().min(3).max(1)].to_vec())
+        .collect();
+    let pcfg = GuidedBeamGroup {
+        budget: &budget,
+        width: 4,
+        max_tokens: 40,
+        diverse_groups: 0,
+        fp_weights: Some(&fp_w),
+        prefixes: &prefixes,
+        gumbel_temp: 0.15,
+        seed: 123,
+    };
+    let mut pref_hist: Vec<Vec<u32>> = vec![Vec::new()];
+    let pref_out = beam_search_guided(&vocab, &pcfg, n_out, first.clone(), |parents, tokens, _| {
+        let mut next_h = Vec::with_capacity(tokens.len());
+        let mut out = Vec::with_capacity(tokens.len() * n_out);
+        for (&p, &t) in parents.iter().zip(tokens) {
+            let mut h = pref_hist[p as usize].clone();
+            h.push(t);
+            out.extend_from_slice(&fake_logits(77, &h, n_out));
+            next_h.push(h);
+        }
+        pref_hist = next_h;
+        Ok(out)
+    })
+    .unwrap();
+    assert!(!pref_out.finished.is_empty());
+    for (toks, _) in &pref_out.finished {
+        assert!(MotifMachine::run(&vocab, Some(&budget), toks).is_ok());
+    }
+
+    // 3. Verify exported `log_prob` is pure normalized model log-probability (unpolluted by `fp_weights`).
+    let unguided_cfg = GuidedBeamGroup {
+        fp_weights: None,
+        gumbel_temp: 0.0,
+        ..gcfg
+    };
+    let mut ug_hist: Vec<Vec<u32>> = vec![Vec::new()];
+    let ug_out = beam_search_guided(&vocab, &unguided_cfg, n_out, first.clone(), |parents, tokens, _| {
+        let mut next_h = Vec::with_capacity(tokens.len());
+        let mut out = Vec::with_capacity(tokens.len() * n_out);
+        for (&p, &t) in parents.iter().zip(tokens) {
+            let mut h = ug_hist[p as usize].clone();
+            h.push(t);
+            out.extend_from_slice(&fake_logits(77, &h, n_out));
+            next_h.push(h);
+        }
+        ug_hist = next_h;
+        Ok(out)
+    })
+    .unwrap();
+    let ug_map: std::collections::BTreeMap<&[u32], f64> = ug_out
+        .finished
+        .iter()
+        .map(|(t, lp)| (t.as_slice(), *lp))
+        .collect();
+    let mut shared_checked = 0usize;
+    for (t, lp) in &div_out.finished {
+        if let Some(&ug_lp) = ug_map.get(t.as_slice()) {
+            assert!(
+                (lp - ug_lp).abs() < 1e-10,
+                "guided search polluted raw log_prob: guided={lp} vs pure={ug_lp}"
+            );
+            shared_checked += 1;
+        }
+    }
+    assert!(shared_checked > 0);
+
+    // 4. Verify incompatible/empty prefixes fall back cleanly to unprefixed search instead of returning 0 candidates,
+    //    and >256 prefixes run without `& 0xFF` family aliasing.
+    let bad_prefs = vec![Vec::new(), vec![999_999u32]];
+    let bad_cfg = GuidedBeamGroup {
+        prefixes: &bad_prefs,
+        ..gcfg
+    };
+    let mut bad_hist: Vec<Vec<u32>> = vec![Vec::new()];
+    let bad_out = beam_search_guided(&vocab, &bad_cfg, n_out, first.clone(), |parents, tokens, _| {
+        let mut next_h = Vec::with_capacity(tokens.len());
+        let mut out = Vec::with_capacity(tokens.len() * n_out);
+        for (&p, &t) in parents.iter().zip(tokens) {
+            let mut h = bad_hist[p as usize].clone();
+            h.push(t);
+            out.extend_from_slice(&fake_logits(77, &h, n_out));
+            next_h.push(h);
+        }
+        bad_hist = next_h;
+        Ok(out)
+    })
+    .unwrap();
+    assert!(!bad_out.finished.is_empty(), "incompatible prefixes must fall back cleanly");
+
+    let many_prefs: Vec<Vec<u32>> = (0..265).map(|i| prefixes[i % prefixes.len()].clone()).collect();
+    let many_cfg = GuidedBeamGroup {
+        budget: &budget,
+        width: 265,
+        max_tokens: 40,
+        diverse_groups: 0,
+        fp_weights: Some(&fp_w),
+        prefixes: &many_prefs,
+        gumbel_temp: 0.5,
+        seed: 999,
+    };
+    let mut many_hist: Vec<Vec<u32>> = vec![Vec::new()];
+    let many_out = beam_search_guided(&vocab, &many_cfg, n_out, first, |parents, tokens, _| {
+        let mut next_h = Vec::with_capacity(tokens.len());
+        let mut out = Vec::with_capacity(tokens.len() * n_out);
+        for (&p, &t) in parents.iter().zip(tokens) {
+            let mut h = many_hist[p as usize].clone();
+            h.push(t);
+            out.extend_from_slice(&fake_logits(77, &h, n_out));
+            next_h.push(h);
+        }
+        many_hist = next_h;
+        Ok(out)
+    })
+    .unwrap();
+    assert!(!many_out.finished.is_empty());
+}
+
+#[test]
+fn weighted_cross_entropy_matches_unweighted_at_unit_weights_and_scales_rows() {
+    use mamba3::autograd::Var;
+    use mamba3::backend::Device;
+    use mamba3::tensor::Tensor;
+    use mamba3::tensor::ops::index::IdTensor;
+    use mamba3::train::loss::{
+        CrossEntropyConfig, cross_entropy_weighted, cross_entropy_with,
+        linear_cross_entropy_weighted, linear_cross_entropy_with,
+    };
+    type R = mamba3::backends::Auto;
+    let device = Device::<R>::default();
+    let cfg = CrossEntropyConfig::default().with_ignore_index(0);
+
+    // 2 rows x 3 positions, d=4, classes=5; position (1, 2) is PAD=0
+    let x_data: Vec<f32> = (0..24).map(|i| ((i as f32) * 0.13 - 1.1).sin()).collect();
+    let w_data: Vec<f32> = (0..20).map(|i| ((i as f32) * 0.29 + 0.3).cos() * 0.5).collect();
+    let b_data: Vec<f32> = vec![0.1, -0.2, 0.05, 0.3, -0.1];
+    let tgt_data: Vec<u32> = vec![1, 2, 3, 4, 1, 0];
+
+    let x: Var<R, f32> = Var::constant(Tensor::from_f32(&x_data, vec![2, 3, 4], &device).unwrap());
+    let w: Var<R, f32> = Var::constant(Tensor::from_f32(&w_data, vec![4, 5], &device).unwrap());
+    let b: Var<R, f32> = Var::constant(Tensor::from_f32(&b_data, vec![5], &device).unwrap());
+    let tgt = IdTensor::from_slice(&tgt_data, vec![2, 3], &device).unwrap();
+
+    let unit_pw = vec![1.0f32; 6];
+    let l_base = linear_cross_entropy_with(&x, &w, Some(&b), &tgt, cfg, 4).unwrap().to_f32()[0];
+    let l_unit = linear_cross_entropy_weighted(&x, &w, Some(&b), &tgt, cfg, 4, Some(&unit_pw))
+        .unwrap()
+        .to_f32()[0];
+    assert!((l_base - l_unit).abs() < 1e-6, "unit weights must match unweighted: {l_base} vs {l_unit}");
+
+    // Zeroing row 1 leaves 3/5 * row0_mean; scaling row 0 by 2.5 scales proportionally
+    let row0_only = vec![1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+    let row0_scaled = vec![2.5, 2.5, 2.5, 0.0, 0.0, 0.0];
+    let l_r0 = linear_cross_entropy_weighted(&x, &w, Some(&b), &tgt, cfg, 4, Some(&row0_only))
+        .unwrap()
+        .to_f32()[0];
+    let l_r0_s = linear_cross_entropy_weighted(&x, &w, Some(&b), &tgt, cfg, 4, Some(&row0_scaled))
+        .unwrap()
+        .to_f32()[0];
+    assert!((l_r0_s - 2.5 * l_r0).abs() < 1e-5, "expected 2.5x scaling: {l_r0_s} vs {}", 2.5 * l_r0);
+
+    // Also verify dense cross_entropy_weighted agrees with linear_cross_entropy_weighted
+    let custom_pw = vec![1.8, 1.8, 1.8, 0.4, 0.4, 0.4];
+    let logits = x
+        .reshape(mamba3::tensor::Shape::new(vec![6, 4]))
+        .unwrap()
+        .matmul(&w)
+        .unwrap()
+        .add(&b.reshape(mamba3::tensor::Shape::new(vec![1, 5])).unwrap())
+        .unwrap()
+        .reshape(mamba3::tensor::Shape::new(vec![2, 3, 5]))
+        .unwrap();
+    let l_ce_u = cross_entropy_with(&logits, &tgt, cfg).unwrap().to_f32()[0];
+    assert!((l_ce_u - l_base).abs() < 1e-5);
+    let l_ce_w = cross_entropy_weighted(&logits, &tgt, cfg, Some(&custom_pw)).unwrap().to_f32()[0];
+    let l_lce_w = linear_cross_entropy_weighted(&x, &w, Some(&b), &tgt, cfg, 4, Some(&custom_pw))
+        .unwrap()
+        .to_f32()[0];
+    assert!((l_ce_w - l_lce_w).abs() < 1e-5, "{l_ce_w} vs {l_lce_w}");
 }

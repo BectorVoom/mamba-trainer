@@ -38,6 +38,7 @@ fn main() -> mamba3::prelude::Result<()> {
         fingerprint_slots: FINGERPRINT_SLOTS,
         spectrum_slots: SPECTRUM_SLOTS,
         seed: 7,
+        ..MotifModelConfig::default()
     };
     let model: MotifModel<R, f32> = MotifModel::init(&config, &device)?;
     model.set_training(false);

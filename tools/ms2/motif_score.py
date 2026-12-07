@@ -50,6 +50,7 @@ _VOCAB: list[str] = []
 
 
 def _init(vocab_path: str, channel_path: str | None) -> None:
+    _VOCAB.clear()
     _VOCAB.extend(m["smiles"] for m in json.loads(Path(vocab_path).read_text())["motifs"])
     if channel_path:
         channel_rerank._init(channel_path)
@@ -57,9 +58,12 @@ def _init(vocab_path: str, channel_path: str | None) -> None:
 
 def symbolic(ids: list[int]) -> list:
     out = []
+    close_base = MOTIF_BASE + len(_VOCAB)
     for i in ids:
         if i == END_ID:
             out.append(["E"])
+        elif i >= close_base:
+            out.append(["C", i - close_base])
         elif i >= MOTIF_BASE:
             out.append(["M", _VOCAB[i - MOTIF_BASE]])
         elif i >= ATOM_BASE:

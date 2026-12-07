@@ -40,9 +40,12 @@ use crate::tensor::ops::mixer_step::MixerStepCarry;
 use crate::tensor::ops::random::Rng;
 use crate::tensor::Tensor;
 
-use super::completion_fingerprint::{FingerprintBatch, FingerprintEncoder};
+use super::completion_fingerprint::{
+    FINGERPRINT_BITS, FINGERPRINT_SLOTS, FingerprintBatch, FingerprintEncoder,
+    FingerprintEncoderConfig,
+};
 use super::completion_spectrum::{SpectrumBatch, SpectrumEncoder};
-use super::motif::Formula;
+use super::motif::{Formula, MOTIF_STEP_FEATURES, MotifMachine, MotifVocab, PAD};
 
 /// Scale of the formula counts before the formula network.
 const FORMULA_SCALE: f32 = 1.0 / 32.0;
@@ -94,10 +97,85 @@ pub struct MotifModelConfig {
     pub max_tokens: usize,
     /// Fingerprint token slots of the memory.
     pub fingerprint_slots: usize,
+    /// Fingerprint bit vocabulary size (`4096` legacy, `12858` non-PubChem multi-FP).
+    pub fingerprint_bits: usize,
+    /// Whether signed ON (`1..=8`) and confident OFF (`9..=16`) buckets are enabled.
+    pub signed_fp_buckets: bool,
+    /// Whether non-PubChem fingerprint-family embeddings (`1..=7`) are added.
+    pub fp_family_emb: bool,
+    /// Multi-head self-attention heads inside `FingerprintEncoder` (`0` = legacy mean-pool).
+    pub fp_attention_heads: usize,
+    /// Whether per-step dynamic state tracking (remaining-formula + unsatisfied-FP residual) is enabled.
+    pub step_state: bool,
+    /// Number of lossless dense multi-family FP memory tokens (`0` = disabled).
+    pub dense_fp_tokens: usize,
+    /// Hidden width of the lossless dense multi-family FP projection (`384` default).
+    pub dense_fp_hidden: usize,
     /// Peak slots of the memory; 0 builds no spectrum encoder.
     pub spectrum_slots: usize,
     /// Initialisation seed.
     pub seed: u64,
+}
+
+impl Default for MotifModelConfig {
+    fn default() -> Self {
+        Self {
+            n_out: 64,
+            d_model: 128,
+            layers: 4,
+            attention_heads: 4,
+            d_state: 16,
+            max_tokens: 128,
+            fingerprint_slots: FINGERPRINT_SLOTS,
+            fingerprint_bits: FINGERPRINT_BITS,
+            signed_fp_buckets: false,
+            fp_family_emb: false,
+            fp_attention_heads: 0,
+            step_state: false,
+            dense_fp_tokens: 0,
+            dense_fp_hidden: 384,
+            spectrum_slots: 0,
+            seed: 1,
+        }
+    }
+}
+
+/// Lossless dense multi-family fingerprint encoder mapping all `fingerprint_bits`
+/// prior-centered posterior excesses `p - pi` (`[-1, 1]`) into `dense_fp_tokens`
+/// cross-attention memory states plus a context vector residual.
+struct DenseFpEncoder<R: Runtime, E: FloatElem> {
+    fc1: Linear<R, E>,
+    norm1: RmsNorm<R, E>,
+    fc_ctx: Linear<R, E>,
+    fc_mem: Linear<R, E>,
+    norm_mem: RmsNorm<R, E>,
+    tokens: usize,
+    fp_bits: usize,
+}
+
+impl<R: Runtime, E: FloatElem> Module<R, E> for DenseFpEncoder<R, E> {
+    fn visit(&self, visitor: &mut ModuleVisitor<'_, R, E>) {
+        visitor.child("fc1", &self.fc1);
+        visitor.child("norm1", &self.norm1);
+        visitor.child("fc_ctx", &self.fc_ctx);
+        visitor.child("fc_mem", &self.fc_mem);
+        visitor.child("norm_mem", &self.norm_mem);
+    }
+}
+
+/// Per-step dynamic state conditioner: remaining-formula + unsatisfied-fingerprint residual.
+struct MotifStepConditioner<R: Runtime, E: FloatElem> {
+    step_in: Linear<R, E>,
+    step_out: Linear<R, E>,
+    unsat_proj: Linear<R, E>,
+}
+
+impl<R: Runtime, E: FloatElem> Module<R, E> for MotifStepConditioner<R, E> {
+    fn visit(&self, visitor: &mut ModuleVisitor<'_, R, E>) {
+        visitor.child("step_in", &self.step_in);
+        visitor.child("step_out", &self.step_out);
+        visitor.child("unsat_proj", &self.unsat_proj);
+    }
 }
 
 impl MotifModelConfig {
@@ -137,6 +215,16 @@ pub struct MotifConditioning<R: Runtime, E: FloatElem> {
     pub memory: Var<R, E>,
     /// `[B, 1 + slots]` validity of the memory rows.
     pub mask: Tensor<R, E>,
+    /// `[B, fp_slots, d]` encoded fingerprint token states for dynamic unsatisfied-FP pooling.
+    pub fp_states: Var<R, E>,
+    /// Query formulas (`len == B`).
+    pub formulas: Vec<Formula>,
+    /// Host fingerprint token ids (`[B * fp_slots]`).
+    pub fp_token_ids: Vec<u32>,
+    /// Host fingerprint bucket ids (`[B * fp_slots]`).
+    pub fp_bucket_ids: Vec<u32>,
+    /// Slots per query in `fp_states`.
+    pub fp_slots: usize,
 }
 
 /// The decoder blocks' recurrent state, one entry per layer.
@@ -157,6 +245,11 @@ pub struct MotifStepState<R: Runtime, E: FloatElem> {
     mask: Vec<f32>,
     mask_dev: Tensor<R, E>,
     context: Var<R, E>,
+    fp_states: Tensor<R, E>,
+    formulas: Vec<Formula>,
+    fp_token_ids: Vec<Vec<u32>>,
+    fp_bucket_ids: Vec<Vec<u32>>,
+    fp_slots: usize,
     position: usize,
     rows: usize,
     /// A beam step not yet applied to `caches`: live row `i` continues row
@@ -191,6 +284,8 @@ pub struct MotifModel<R: Runtime, E: FloatElem> {
     layers: Vec<MotifLayer<R, E>>,
     norm_f: RmsNorm<R, E>,
     head: Linear<R, E>,
+    step_cond: Option<MotifStepConditioner<R, E>>,
+    dense_fp: Option<DenseFpEncoder<R, E>>,
     config: MotifModelConfig,
 }
 
@@ -210,6 +305,12 @@ impl<R: Runtime, E: FloatElem> Module<R, E> for MotifModel<R, E> {
         }
         visitor.child("norm_f", &self.norm_f);
         visitor.child("head", &self.head);
+        if let Some(step_cond) = &self.step_cond {
+            visitor.child("step_cond", step_cond);
+        }
+        if let Some(dense_fp) = &self.dense_fp {
+            visitor.child("dense_fp", dense_fp);
+        }
     }
 }
 
@@ -261,18 +362,75 @@ impl<R: Runtime, E: FloatElem> MotifModel<R, E> {
                 o: LinearConfig::new(d, d).with_bias(false).init(device, &mut rng),
             });
         }
+        let fp_cfg = FingerprintEncoderConfig {
+            d_model: d,
+            fingerprint_bits: config.fingerprint_bits.max(1),
+            signed_buckets: config.signed_fp_buckets,
+            use_family_emb: config.fp_family_emb,
+            attention_heads: config.fp_attention_heads,
+        };
+        let formula_in = LinearConfig::new(10, d).init(device, &mut rng);
+        let formula_out = LinearConfig::new(d, d).init(device, &mut rng);
+        let fingerprint = FingerprintEncoder::init_with(&fp_cfg, device, &mut rng)?;
+        let spectrum = (config.spectrum_slots > 0)
+            .then(|| SpectrumEncoder::init(d, device, &mut rng));
+        let memory_in = LinearConfig::new(d, d).init(device, &mut rng);
+        let norm_f = RmsNormConfig::new(d).init(device, &mut rng);
+        let head = LinearConfig::new(d, config.n_out_padded()).init(device, &mut rng);
+        // Built after `head` so models with `step_state == false` preserve exact
+        // RNG draws and parameter names of pre-step-state checkpoints.
+        let step_cond = config.step_state.then(|| MotifStepConditioner {
+            step_in: LinearConfig::new(MOTIF_STEP_FEATURES, d).init(device, &mut rng),
+            step_out: LinearConfig::new(d, d)
+                .with_initializer(Initializer::Normal {
+                    mean: 0.0,
+                    std: 0.02,
+                })
+                .init(device, &mut rng),
+            unsat_proj: LinearConfig::new(d, d)
+                .with_initializer(Initializer::Normal {
+                    mean: 0.0,
+                    std: 0.02,
+                })
+                .init(device, &mut rng),
+        });
+        let dense_fp = (config.dense_fp_tokens > 0).then(|| {
+            let h_dim = config.dense_fp_hidden.max(64);
+            let fp_w = config.fingerprint_bits.max(1);
+            let k_tok = config.dense_fp_tokens;
+            DenseFpEncoder {
+                fc1: LinearConfig::new(fp_w, h_dim).init(device, &mut rng),
+                norm1: RmsNormConfig::new(h_dim).init(device, &mut rng),
+                fc_ctx: LinearConfig::new(h_dim, d)
+                    .with_initializer(Initializer::Normal {
+                        mean: 0.0,
+                        std: 0.02,
+                    })
+                    .init(device, &mut rng),
+                fc_mem: LinearConfig::new(h_dim, k_tok * d)
+                    .with_initializer(Initializer::Normal {
+                        mean: 0.0,
+                        std: 0.02,
+                    })
+                    .init(device, &mut rng),
+                norm_mem: RmsNormConfig::new(d).init(device, &mut rng),
+                tokens: k_tok,
+                fp_bits: fp_w,
+            }
+        });
         Ok(Self {
             token_emb,
             pos_emb,
-            formula_in: LinearConfig::new(10, d).init(device, &mut rng),
-            formula_out: LinearConfig::new(d, d).init(device, &mut rng),
-            fingerprint: FingerprintEncoder::init(d, device, &mut rng),
-            spectrum: (config.spectrum_slots > 0)
-                .then(|| SpectrumEncoder::init(d, device, &mut rng)),
-            memory_in: LinearConfig::new(d, d).init(device, &mut rng),
+            formula_in,
+            formula_out,
+            fingerprint,
+            spectrum,
+            memory_in,
             layers,
-            norm_f: RmsNormConfig::new(d).init(device, &mut rng),
-            head: LinearConfig::new(d, config.n_out_padded()).init(device, &mut rng),
+            norm_f,
+            head,
+            step_cond,
+            dense_fp,
             config: config.clone(),
         })
     }
@@ -296,6 +454,19 @@ impl<R: Runtime, E: FloatElem> MotifModel<R, E> {
         &self,
         formulas: &[Formula],
         fingerprints: &FingerprintBatch,
+        spectra: Option<&SpectrumBatch>,
+        device: &Device<R>,
+    ) -> Result<MotifConditioning<R, E>> {
+        self.encode_with_dense(formulas, fingerprints, None, spectra, device)
+    }
+
+    /// Encode conditioning with optional lossless dense prior-centered fingerprint
+    /// matrix `(flat_centered, present)` (`[B * fp_bits]` and `[B]`).
+    pub fn encode_with_dense(
+        &self,
+        formulas: &[Formula],
+        fingerprints: &FingerprintBatch,
+        dense_fp_input: Option<(&[f32], &[f32])>,
         spectra: Option<&SpectrumBatch>,
         device: &Device<R>,
     ) -> Result<MotifConditioning<R, E>> {
@@ -325,8 +496,57 @@ impl<R: Runtime, E: FloatElem> MotifModel<R, E> {
                 .fingerprint
                 .encode_pooled_from_states(&h_fp, &valid_fp, device)?,
         )?;
+        let fp_states = h_fp.clone();
         let mut memory_parts = vec![h_fp];
         let mut mask_parts = vec![valid_fp];
+        if let Some(enc) = &self.dense_fp {
+            match dense_fp_input {
+                Some((flat_x, present)) => {
+                    if flat_x.len() != b * enc.fp_bits || present.len() != b {
+                        return Err(Error::config(format!(
+                            "MotifModel::encode_with_dense: dense_fp len {} / present {} != ({b}, {})",
+                            flat_x.len(),
+                            present.len(),
+                            enc.fp_bits
+                        )));
+                    }
+                    let x_var = Var::constant(Tensor::<R, E>::from_f32(
+                        flat_x,
+                        vec![b, enc.fp_bits],
+                        device,
+                    )?);
+                    let pres_ctx = Var::constant(Tensor::<R, E>::from_f32(
+                        present,
+                        vec![b, 1],
+                        device,
+                    )?);
+                    let h = enc.norm1.apply(&enc.fc1.apply(&x_var)?.silu()?)?;
+                    let ctx_d = enc.fc_ctx.apply(&h)?.mul(&pres_ctx)?;
+                    g = g.add(&ctx_d)?;
+                    let mem_d = enc
+                        .norm_mem
+                        .apply(&enc.fc_mem.apply(&h)?.reshape(vec![b, enc.tokens, d])?)?;
+                    let mut valid_vec = Vec::with_capacity(b * enc.tokens);
+                    for &p in present {
+                        let v = if p > 0.0 { 1.0f32 } else { 0.0f32 };
+                        valid_vec.extend(std::iter::repeat_n(v, enc.tokens));
+                    }
+                    memory_parts.push(mem_d);
+                    mask_parts.push(Tensor::<R, E>::from_f32(
+                        &valid_vec,
+                        vec![b, enc.tokens],
+                        device,
+                    )?);
+                }
+                None => {
+                    memory_parts.push(Var::constant(Tensor::<R, E>::zeros(
+                        vec![b, enc.tokens, d],
+                        device,
+                    )));
+                    mask_parts.push(Tensor::<R, E>::zeros(vec![b, enc.tokens], device));
+                }
+            }
+        }
         match (&self.spectrum, spectra) {
             (Some(encoder), spectra) => {
                 let empty;
@@ -366,6 +586,11 @@ impl<R: Runtime, E: FloatElem> MotifModel<R, E> {
             context: g,
             memory,
             mask: crate::tensor::ops::movement::cat(&mask_all, 1)?,
+            fp_states,
+            formulas: formulas.to_vec(),
+            fp_token_ids: fingerprints.token_ids.clone(),
+            fp_bucket_ids: fingerprints.bucket_ids.clone(),
+            fp_slots: fingerprints.slots,
         })
     }
 
@@ -429,6 +654,19 @@ impl<R: Runtime, E: FloatElem> MotifModel<R, E> {
         inputs: &IdTensor<R>,
         conditioning: &MotifConditioning<R, E>,
     ) -> Result<Var<R, E>> {
+        self.final_hidden_with_targets(inputs, None, None, conditioning)
+    }
+
+    /// Teacher-forced hidden states `[B, T, d]`, adding per-step dynamic
+    /// remaining-formula and unsatisfied-fingerprint residual features when
+    /// `self.config.step_state` is enabled.
+    pub fn final_hidden_with_targets(
+        &self,
+        inputs: &IdTensor<R>,
+        targets_host: Option<&[u32]>,
+        vocab: Option<&MotifVocab>,
+        conditioning: &MotifConditioning<R, E>,
+    ) -> Result<Var<R, E>> {
         let dims = inputs.shape().dims().to_vec();
         if dims.len() != 2 || dims[1] == 0 || dims[1] > self.config.max_tokens {
             return Err(Error::shape(format!(
@@ -445,6 +683,7 @@ impl<R: Runtime, E: FloatElem> MotifModel<R, E> {
                 conditioning.context.dims()[0]
             )));
         }
+        let device = inputs.device();
         let mut x = Var::ms2_lookup(
             &self.token_emb.var_standalone(),
             &inputs.reshape(vec![b * t])?,
@@ -458,6 +697,62 @@ impl<R: Runtime, E: FloatElem> MotifModel<R, E> {
                 .reshape(vec![1, t, d])?,
         )?
         .add(&conditioning.context.reshape(vec![b, 1, d])?)?;
+        if let Some(cond) = &self.step_cond {
+            let (Some(targets), Some(vocab)) = (targets_host, vocab) else {
+                return Err(Error::config(
+                    "MotifModel with step_state=true requires host target tokens and MotifVocab"
+                        .to_string(),
+                ));
+            };
+            if targets.len() != b * t {
+                return Err(Error::shape(format!(
+                    "MotifModel::final_hidden_with_targets: targets len {} != {}",
+                    targets.len(),
+                    b * t
+                )));
+            }
+            let s = conditioning.fp_slots;
+            let mut step_feats = vec![0.0f32; b * t * MOTIF_STEP_FEATURES];
+            let mut unsat_weights = vec![0.0f32; b * t * s];
+            let mut feat_buf = [0.0f32; MOTIF_STEP_FEATURES];
+            for row_idx in 0..b {
+                let mut machine = MotifMachine::new();
+                let formula = &conditioning.formulas[row_idx];
+                let tids = &conditioning.fp_token_ids[row_idx * s..(row_idx + 1) * s];
+                let bids = &conditioning.fp_bucket_ids[row_idx * s..(row_idx + 1) * s];
+                for pos in 0..t {
+                    let flat = row_idx * t + pos;
+                    let w_slice = &mut unsat_weights[flat * s..(flat + 1) * s];
+                    machine.step_progress_features(formula, tids, bids, &mut feat_buf, w_slice);
+                    step_feats[flat * MOTIF_STEP_FEATURES..(flat + 1) * MOTIF_STEP_FEATURES]
+                        .copy_from_slice(&feat_buf);
+                    let tok = targets[flat];
+                    if tok != PAD {
+                        let _ = machine.apply(vocab, Some(formula), tok);
+                    }
+                }
+            }
+            let feat_var = Var::constant(Tensor::<R, E>::from_f32(
+                &step_feats,
+                vec![b * t, MOTIF_STEP_FEATURES],
+                device,
+            )?);
+            let step_delta = cond
+                .step_out
+                .apply(&cond.step_in.apply(&feat_var)?.silu()?)?
+                .reshape(vec![b, t, d])?;
+            x = x.add(&step_delta)?;
+            if s > 0 {
+                let w_var = Var::constant(Tensor::<R, E>::from_f32(
+                    &unsat_weights,
+                    vec![b, t, s],
+                    device,
+                )?);
+                let unsat_pooled = w_var.matmul(&conditioning.fp_states)?;
+                let unsat_delta = cond.unsat_proj.apply(&unsat_pooled)?;
+                x = x.add(&unsat_delta)?;
+            }
+        }
         let fused = fused_attention_enabled();
         for layer in &self.layers {
             x = layer.mixer.apply(&x)?;
@@ -494,6 +789,23 @@ impl<R: Runtime, E: FloatElem> MotifModel<R, E> {
         conditioning: &MotifConditioning<R, E>,
     ) -> Result<Var<R, E>> {
         self.head.apply(&self.final_hidden(inputs, conditioning)?)
+    }
+
+    /// Teacher-forced logits `[B, T, n_out_padded()]` with host target sequences
+    /// and `MotifVocab` for per-step dynamic state tracking.
+    pub fn logits_with_targets(
+        &self,
+        inputs: &IdTensor<R>,
+        targets_host: Option<&[u32]>,
+        vocab: Option<&MotifVocab>,
+        conditioning: &MotifConditioning<R, E>,
+    ) -> Result<Var<R, E>> {
+        self.head.apply(&self.final_hidden_with_targets(
+            inputs,
+            targets_host,
+            vocab,
+            conditioning,
+        )?)
     }
 
     /// Start decoding one query (`conditioning` must hold exactly one).
@@ -548,6 +860,21 @@ impl<R: Runtime, E: FloatElem> MotifModel<R, E> {
             mask: conditioning.mask.to_f32(),
             mask_dev: conditioning.mask.clone(),
             context: conditioning.context.detach(),
+            fp_states: conditioning.fp_states.tensor().clone(),
+            formulas: conditioning.formulas.clone(),
+            fp_token_ids: (0..groups)
+                .map(|g| {
+                    let s = conditioning.fp_slots;
+                    conditioning.fp_token_ids[g * s..(g + 1) * s].to_vec()
+                })
+                .collect(),
+            fp_bucket_ids: (0..groups)
+                .map(|g| {
+                    let s = conditioning.fp_slots;
+                    conditioning.fp_bucket_ids[g * s..(g + 1) * s].to_vec()
+                })
+                .collect(),
+            fp_slots: conditioning.fp_slots,
             position: 0,
             rows: groups,
             parents: None,
@@ -607,6 +934,23 @@ impl<R: Runtime, E: FloatElem> MotifModel<R, E> {
             }
             state.mask_dev = gather_rows(&state.mask_dev, &ids)?;
             state.context = Var::constant(gather_rows(state.context.tensor(), &ids)?);
+            if state.fp_slots > 0 {
+                let s_fp = state.fp_slots;
+                state.fp_states = gather_rows(
+                    &state.fp_states.reshape(vec![before, s_fp * d])?,
+                    &ids,
+                )?
+                .reshape(vec![kept.len(), s_fp, d])?;
+            }
+            state.formulas = kept.iter().map(|&g| state.formulas[g as usize]).collect();
+            state.fp_token_ids = kept
+                .iter()
+                .map(|&g| state.fp_token_ids[g as usize].clone())
+                .collect();
+            state.fp_bucket_ids = kept
+                .iter()
+                .map(|&g| state.fp_bucket_ids[g as usize].clone())
+                .collect();
             state.mask = kept
                 .iter()
                 .flat_map(|&g| state.mask[g as usize * m..(g as usize + 1) * m].to_vec())
@@ -660,6 +1004,19 @@ impl<R: Runtime, E: FloatElem> MotifModel<R, E> {
         tokens: &IdTensor<R>,
         device: &Device<R>,
     ) -> Result<Var<R, E>> {
+        self.step_with_machines(state, tokens, None, device)
+    }
+
+    /// One decoding step with optional per-row [`MotifMachine`] references for
+    /// per-step dynamic state tracking (`step_state = true`). When `machines`
+    /// is `None` (e.g. at root position `0`), uses fresh `MotifMachine::new()`.
+    pub fn step_with_machines(
+        &self,
+        state: &mut MotifStepState<R, E>,
+        tokens: &IdTensor<R>,
+        machines: Option<&[Option<&MotifMachine>]>,
+        device: &Device<R>,
+    ) -> Result<Var<R, E>> {
         let _no_grad = crate::autograd::no_grad();
         let rows = state.rows;
         if tokens.len() != rows {
@@ -699,10 +1056,61 @@ impl<R: Runtime, E: FloatElem> MotifModel<R, E> {
                 .expand(vec![groups, per, d])?
                 .reshape(vec![rows, d])?
         };
-        let mut x = Var::ms2_lookup(&self.token_emb.var_standalone(), &tokens.reshape(vec![rows])?)?
+        let mut row_in = Var::ms2_lookup(&self.token_emb.var_standalone(), &tokens.reshape(vec![rows])?)?
             .add(&position)?
-            .add(&context)?
-            .unsqueeze(1)?;
+            .add(&context)?;
+        if let Some(cond) = &self.step_cond {
+            if let Some(ms) = machines
+                && ms.len() != rows
+            {
+                return Err(Error::shape(format!(
+                    "MotifModel::step_with_machines: {} machines for {rows} rows",
+                    ms.len()
+                )));
+            }
+            let empty_machine = MotifMachine::new();
+            let s = state.fp_slots;
+            let mut step_feats = vec![0.0f32; rows * MOTIF_STEP_FEATURES];
+            let mut unsat_weights = vec![0.0f32; rows * s];
+            let mut feat_buf = [0.0f32; MOTIF_STEP_FEATURES];
+            for r in 0..rows {
+                let g = r / per;
+                let mach = machines
+                    .and_then(|ms| ms[r])
+                    .unwrap_or(&empty_machine);
+                let w_slice = &mut unsat_weights[r * s..(r + 1) * s];
+                mach.step_progress_features(
+                    &state.formulas[g],
+                    &state.fp_token_ids[g],
+                    &state.fp_bucket_ids[g],
+                    &mut feat_buf,
+                    w_slice,
+                );
+                step_feats[r * MOTIF_STEP_FEATURES..(r + 1) * MOTIF_STEP_FEATURES]
+                    .copy_from_slice(&feat_buf);
+            }
+            let feat_var = Var::constant(Tensor::<R, E>::from_f32(
+                &step_feats,
+                vec![rows, MOTIF_STEP_FEATURES],
+                device,
+            )?);
+            let step_delta = cond
+                .step_out
+                .apply(&cond.step_in.apply(&feat_var)?.silu()?)?;
+            row_in = row_in.add(&step_delta)?;
+            if s > 0 {
+                let w_var = Var::constant(Tensor::<R, E>::from_f32(
+                    &unsat_weights,
+                    vec![groups, per, s],
+                    device,
+                )?);
+                let fp_var = Var::constant(state.fp_states.clone());
+                let unsat_pooled = w_var.matmul(&fp_var)?.reshape(vec![rows, d])?;
+                let unsat_delta = cond.unsat_proj.apply(&unsat_pooled)?;
+                row_in = row_in.add(&unsat_delta)?;
+            }
+        }
+        let mut x = row_in.unsqueeze(1)?;
         let h = self.config.attention_heads;
         let parents = state.parents.take();
         for (l, layer) in self.layers.iter().enumerate() {
@@ -734,4 +1142,48 @@ impl<R: Runtime, E: FloatElem> MotifModel<R, E> {
             .apply(&self.norm_f.apply(&x)?)?
             .reshape(vec![rows, self.config.n_out_padded()])
     }
+}
+
+/// Build a `[b * t * classes]` binary `1.0` / `0.0` mask of legal next tokens
+/// under [`MotifMachine::allowed_tokens`] with exact formula & lookahead constraints.
+/// Padding positions (`tgt == PAD`) mark slot `0` legal so masked softmax stays finite
+/// before `ignore_index` zeroes their loss and gradient.
+pub fn build_legal_logit_mask(
+    vocab: &MotifVocab,
+    formulas: &[Formula],
+    targets_host: &[u32],
+    b: usize,
+    t: usize,
+    classes: usize,
+) -> Vec<f32> {
+    debug_assert_eq!(formulas.len(), b);
+    debug_assert_eq!(targets_host.len(), b * t);
+    let mut legal = vec![0.0f32; b * t * classes];
+    let mut allowed = Vec::with_capacity(classes);
+    for (r, formula) in formulas.iter().enumerate() {
+        let mut machine = MotifMachine::new();
+        for pos in 0..t {
+            let flat = r * t + pos;
+            let base = flat * classes;
+            let tgt = targets_host[flat];
+            if tgt == PAD {
+                if classes > 0 {
+                    legal[base] = 1.0;
+                }
+                continue;
+            }
+            machine.allowed_tokens(vocab, Some(formula), &mut allowed);
+            for &tok in &allowed {
+                let idx = tok as usize;
+                if idx < classes {
+                    legal[base + idx] = 1.0;
+                }
+            }
+            if (tgt as usize) < classes {
+                legal[base + tgt as usize] = 1.0;
+            }
+            let _ = machine.apply(vocab, Some(formula), tgt);
+        }
+    }
+    legal
 }

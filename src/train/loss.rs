@@ -78,22 +78,78 @@ pub fn cross_entropy_with<R: Runtime, E: FloatElem>(
 
     let per_token = flat_logits.cross_entropy_rows(&flat_targets, config.label_smoothing)?;
 
-    mean_over_kept(per_token, &flat_targets, config)
+    mean_over_kept(per_token, &flat_targets, config, None)
+}
+
+/// Cross entropy with optional per-position non-negative weights (e.g. sequence-level
+/// reward / advantage weights broadcast across each row's non-padding tokens),
+/// normalized by the count of non-ignored token positions.
+pub fn cross_entropy_weighted<R: Runtime, E: FloatElem>(
+    logits: &Var<R, E>,
+    targets: &IdTensor<R>,
+    config: CrossEntropyConfig,
+    position_weights: Option<&[f32]>,
+) -> Result<Var<R, E>> {
+    let last = logits.rank() - 1;
+    let classes = logits.shape().dim(last);
+    let positions: usize = logits.shape().dims()[..last].iter().product();
+    if positions != targets.len() {
+        return Err(Error::shape(format!(
+            "cross entropy: {} logit rows but {} targets",
+            positions,
+            targets.len()
+        )));
+    }
+    let flat_logits = logits.reshape(Shape::new(vec![positions, classes]))?;
+    let flat_targets = targets.reshape(Shape::new(vec![positions]))?;
+    let per_token = flat_logits.cross_entropy_rows(&flat_targets, config.label_smoothing)?;
+    mean_over_kept(per_token, &flat_targets, config, position_weights)
 }
 
 /// Mean of `per_token` (`[positions]`) over the positions whose target is
-/// not the ignore index (all of them when there is none).
+/// not the ignore index (all of them when there is none), optionally scaled
+/// by `position_weights`.
 fn mean_over_kept<R: Runtime, E: FloatElem>(
     per_token: Var<R, E>,
     flat_targets: &IdTensor<R>,
     config: CrossEntropyConfig,
+    position_weights: Option<&[f32]>,
 ) -> Result<Var<R, E>> {
+    let positions = flat_targets.len();
+    if let Some(pw) = position_weights {
+        if pw.len() != positions {
+            return Err(Error::shape(format!(
+                "cross entropy: {} position weights for {} positions",
+                pw.len(),
+                positions
+            )));
+        }
+        let host = flat_targets.try_to_vec()?;
+        let mut weights = Vec::with_capacity(positions);
+        let mut count = 0.0f32;
+        for (&id, &w) in host.iter().zip(pw.iter()) {
+            if config.ignore_index == Some(id) {
+                weights.push(0.0);
+            } else {
+                weights.push(w);
+                count += 1.0;
+            }
+        }
+        if count == 0.0 {
+            return Err(Error::config("every target was the ignore index"));
+        }
+        let mask = Var::constant(Tensor::from_f32(
+            &weights,
+            vec![positions],
+            per_token.device(),
+        )?);
+        return Ok(per_token.mul(&mask)?.sum()?.mul_scalar(1.0 / count));
+    }
     match config.ignore_index {
         None => per_token.mean(),
         Some(ignore) => {
             // Build a 0/1 keep mask on the host: targets are already there in the
             // common case, and this keeps the masking exact rather than approximate.
-            let positions = flat_targets.len();
             let host = flat_targets.try_to_vec()?;
             let keep: Vec<f32> = host
                 .iter()
@@ -128,6 +184,19 @@ pub fn linear_cross_entropy_with<R: Runtime, E: FloatElem>(
     targets: &IdTensor<R>,
     config: CrossEntropyConfig,
     chunk_rows: usize,
+) -> Result<Var<R, E>> {
+    linear_cross_entropy_weighted(x, weight, bias, targets, config, chunk_rows, None)
+}
+
+/// [`linear_cross_entropy_with`] with optional per-position non-negative weights.
+pub fn linear_cross_entropy_weighted<R: Runtime, E: FloatElem>(
+    x: &Var<R, E>,
+    weight: &Var<R, E>,
+    bias: Option<&Var<R, E>>,
+    targets: &IdTensor<R>,
+    config: CrossEntropyConfig,
+    chunk_rows: usize,
+    position_weights: Option<&[f32]>,
 ) -> Result<Var<R, E>> {
     use crate::tensor::ops::elemwise::{add, add_assign_};
     use crate::tensor::ops::fused;
@@ -251,7 +320,7 @@ pub fn linear_cross_entropy_with<R: Runtime, E: FloatElem>(
         })
     });
 
-    mean_over_kept(per_token_var, &flat_targets, config)
+    mean_over_kept(per_token_var, &flat_targets, config, position_weights)
 }
 
 /// The per-token loss one primitive at a time: log-softmax, a gather, and the

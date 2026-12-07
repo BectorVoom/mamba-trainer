@@ -76,15 +76,19 @@ class Skip(Exception):
 
 
 def plain(smiles: str) -> Chem.Mol:
-    """Kekulized heavy-atom molecule without stereo marks."""
+    """Kekulized heavy-atom molecule without stereo marks (neutral or dipolar)."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         raise Skip("unparseable")
     Chem.RemoveStereochemistry(mol)
     mol = Chem.RemoveHs(mol)
+    net_charge = 0
     for atom in mol.GetAtoms():
-        if atom.GetFormalCharge() != 0 or atom.GetNumRadicalElectrons() != 0 or atom.GetIsotope() != 0:
-            raise Skip("charged, radical or isotopic atom")
+        if atom.GetNumRadicalElectrons() != 0 or atom.GetIsotope() != 0:
+            raise Skip("radical or isotopic atom")
+        net_charge += atom.GetFormalCharge()
+    if net_charge != 0:
+        raise Skip("net formal charge")
     Chem.Kekulize(mol, clearAromaticFlags=True)
     return mol
 
@@ -119,14 +123,31 @@ def partition(mol: Chem.Mol) -> list[list[int]]:
         multiple = any(b.GetBondType() != Chem.BondType.SINGLE for b in atom.GetBonds())
         hetero = sum(1 for nb in atom.GetNeighbors() if nb.GetAtomicNum() != 6)
         marked[i] = multiple or hetero >= 2
+    charges = [a.GetFormalCharge() for a in mol.GetAtoms()]
     for bond in mol.GetBonds():
         a, b = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
-        if bond.IsInRing() or (marked[a] and marked[b] and not in_ring[a] and not in_ring[b]):
+        dipolar_bond = charges[a] != 0 and charges[b] != 0
+        if bond.IsInRing() or dipolar_bond or (marked[a] and marked[b] and not in_ring[a] and not in_ring[b]):
             parent[find(a)] = find(b)
+    # Also attach any exocyclic single-atom formal charge directly conjugated to a ring carrying its counter-charge (e.g. sydnones / pyridinium betaines).
+    comp_q: dict[int, int] = collections.defaultdict(int)
+    for i in range(n):
+        comp_q[find(i)] += charges[i]
+    for bond in mol.GetBonds():
+        a, b = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        ra, rb = find(a), find(b)
+        if ra != rb and comp_q[ra] != 0 and comp_q[rb] != 0 and comp_q[ra] + comp_q[rb] == 0:
+            parent[ra] = rb
+            comp_q[rb] = 0
+            comp_q[ra] = 0
     groups: dict[int, list[int]] = collections.defaultdict(list)
     for i in range(n):
         groups[find(i)].append(i)
-    return list(groups.values())
+    out_groups = list(groups.values())
+    for g in out_groups:
+        if sum(charges[i] for i in g) != 0:
+            raise Skip("separated non-dipolar zwitterion")
+    return out_groups
 
 
 def capped(mol: Chem.Mol, atoms: list[int]) -> tuple[Chem.Mol, list[int]]:
@@ -141,6 +162,7 @@ def capped(mol: Chem.Mol, atoms: list[int]) -> tuple[Chem.Mol, list[int]]:
         atom = mol.GetAtomWithIdx(a)
         cut = sum(ORDER[b.GetBondType()] for b in atom.GetBonds() if b.GetOtherAtomIdx(a) not in index)
         new = Chem.Atom(atom.GetAtomicNum())
+        new.SetFormalCharge(atom.GetFormalCharge())
         new.SetNumExplicitHs(atom.GetTotalNumHs() + cut)
         new.SetNoImplicit(True)
         rw.AddAtom(new)
@@ -158,6 +180,7 @@ def capped(mol: Chem.Mol, atoms: list[int]) -> tuple[Chem.Mol, list[int]]:
 
 
 _REFERENCE: dict[str, tuple[Chem.Mol, list[int], list[int]]] = {}
+_REFERENCE_KEKULE: dict[str, tuple[Chem.Mol, list[int], list[int], list[int], dict[tuple[int, int], int]]] = {}
 
 
 def reference(smiles: str) -> tuple[Chem.Mol, list[int], list[int]]:
@@ -169,6 +192,25 @@ def reference(smiles: str) -> tuple[Chem.Mol, list[int], list[int]]:
             raise Skip("motif identity does not parse")
         hit = (mol, [a.GetTotalNumHs() for a in mol.GetAtoms()], [a.GetAtomicNum() for a in mol.GetAtoms()])
         _REFERENCE[smiles] = hit
+    return hit
+
+
+def reference_kekule(smiles: str) -> tuple[Chem.Mol, list[int], list[int], list[int], dict[tuple[int, int], int]]:
+    """Kekulized reference molecule, free valences, atomic numbers, formal charges, and bond orders."""
+    hit = _REFERENCE_KEKULE.get(smiles)
+    if hit is None:
+        mol, free, elems = reference(smiles)
+        kek = Chem.Mol(mol)
+        Chem.Kekulize(kek, clearAromaticFlags=True)
+        charges = [a.GetFormalCharge() for a in kek.GetAtoms()]
+        bonds: dict[tuple[int, int], int] = {}
+        for b in kek.GetBonds():
+            u, v = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+            if u > v:
+                u, v = v, u
+            bonds[(u, v)] = ORDER[b.GetBondType()]
+        hit = (kek, free, elems, charges, bonds)
+        _REFERENCE_KEKULE[smiles] = hit
     return hit
 
 
@@ -186,11 +228,16 @@ def numberings(piece: Chem.Mol, free: list[int], smiles: str) -> list[tuple[int,
         # input's atom order, so the molecule is left out rather than given a
         # sequence that is not canonical.
         raise Skip("motif has too many symmetries")
+    ref_charges = [a.GetFormalCharge() for a in ref.GetAtoms()]
+    piece_charges = [a.GetFormalCharge() for a in piece.GetAtoms()]
     for match in matches:
         inverse = [0] * len(match)
         for piece_atom, ref_atom in enumerate(match):
             inverse[piece_atom] = ref_atom
-        if all(ref_free[inverse[i]] == free[i] for i in range(len(free))):
+        if all(
+            ref_free[inverse[i]] == free[i] and ref_charges[inverse[i]] == piece_charges[i]
+            for i in range(len(free))
+        ):
             out.append(tuple(inverse))
     if not out:
         raise Skip("motif does not match its own identity")
@@ -287,16 +334,16 @@ class MotifMachine:
         self.done = False
 
     def _add(self, smiles: str) -> int:
-        ref, ref_free, _ = reference(smiles)
+        kek, ref_free, _, ref_charges, _ = reference_kekule(smiles)
         start = self.rw.GetNumAtoms()
-        for atom, h in zip(ref.GetAtoms(), ref_free):
+        for atom, h, q in zip(kek.GetAtoms(), ref_free, ref_charges):
             new = Chem.Atom(atom.GetAtomicNum())
-            new.SetIsAromatic(atom.GetIsAromatic())
+            new.SetFormalCharge(q)
             new.SetNumExplicitHs(h)
             new.SetNoImplicit(True)
             self.rw.AddAtom(new)
             self.free.append(h)
-        for bond in ref.GetBonds():
+        for bond in kek.GetBonds():
             self.rw.AddBond(start + bond.GetBeginAtomIdx(), start + bond.GetEndAtomIdx(), bond.GetBondType())
         return start
 
@@ -317,6 +364,23 @@ class MotifMachine:
                 self.sizes.pop()
                 self.done = not self.stack
                 i += 1
+                continue
+            if i + 2 < len(tokens) and [tokens[i][0], tokens[i + 1][0], tokens[i + 2][0]] == ["A", "B", "C"]:
+                a, order, back = tokens[i][1], tokens[i + 1][1], tokens[i + 2][1]
+                n_cur = self.rw.GetNumAtoms()
+                if order not in TYPE or not 0 <= a < self.sizes[-1] or not 0 <= back < n_cur:
+                    return "ring closure atom or bond out of range"
+                source = self.stack[-1] + a
+                target = n_cur - 1 - back
+                if source == target or self.rw.GetBondBetweenAtoms(source, target) is not None:
+                    return "duplicate or self ring closure"
+                if self.free[source] < order or self.free[target] < order:
+                    return "no free valence"
+                for atom in (source, target):
+                    self.free[atom] -= order
+                    self.rw.GetAtomWithIdx(atom).SetNumExplicitHs(self.free[atom])
+                self.rw.AddBond(source, target, TYPE[order])
+                i += 3
                 continue
             group = tokens[i : i + 4]
             if [t[0] for t in group] != ["A", "B", "M", "A"]:
@@ -360,6 +424,284 @@ def assemble(tokens: list) -> str:
     return Chem.MolToSmiles(mol, isomericSmiles=False)
 
 
+def _kekule_numbering_matches(
+    mol: Chem.Mol,
+    atoms: list[int],
+    numbering: tuple[int, ...],
+    smiles: str,
+) -> bool:
+    """Whether `numbering` preserves the exact Kekule bond orders of `mol` on `atoms`."""
+    _, _, _, _, ref_bonds = reference_kekule(smiles)
+    idx_map = {a: numbering[i] for i, a in enumerate(atoms)}
+    atom_set = set(atoms)
+    seen = 0
+    for a in atoms:
+        for b in mol.GetAtomWithIdx(a).GetBonds():
+            nb = b.GetOtherAtomIdx(a)
+            if nb in atom_set and a < nb:
+                ru, rv = idx_map[a], idx_map[nb]
+                if ru > rv:
+                    ru, rv = rv, ru
+                if ref_bonds.get((ru, rv)) != ORDER[b.GetBondType()]:
+                    return False
+                seen += 1
+    return seen == len(ref_bonds)
+
+
+def _try_vocab_piece(
+    mol: Chem.Mol,
+    atoms: list[int],
+    vocab_set: set[str],
+    require_kekule: bool = False,
+) -> tuple[str, list[dict[int, int]]] | None:
+    if not atoms or len(atoms) > MAX_MOTIF_ATOMS:
+        return None
+    try:
+        piece, free = capped(mol, atoms)
+        name = Chem.MolToSmiles(piece)
+        if name not in vocab_set:
+            return None
+        local = numberings(piece, free, name)
+    except Skip:
+        return None
+    exact = [num for num in local if _kekule_numbering_matches(mol, atoms, num, name)]
+    if require_kekule and not exact:
+        return None
+    chosen = exact if exact else local
+    return name, [{atom: num[i] for i, atom in enumerate(atoms)} for num in chosen]
+
+
+def _dipolar_units(mol: Chem.Mol, part_atoms: list[int]) -> dict[int, set[int]]:
+    """Map each formally-charged atom in `part_atoms` to its locally neutral dipolar atom unit."""
+    part_set = set(part_atoms)
+    charged = {a for a in part_atoms if mol.GetAtomWithIdx(a).GetFormalCharge() != 0}
+    units: dict[int, set[int]] = {}
+    vis: set[int] = set()
+    for a in sorted(charged):
+        if a in vis:
+            continue
+        comp: set[int] = set()
+        queue = [a]
+        vis.add(a)
+        while queue:
+            cur = queue.pop()
+            comp.add(cur)
+            for nb in mol.GetAtomWithIdx(cur).GetNeighbors():
+                ni = nb.GetIdx()
+                if ni in charged and ni not in vis:
+                    vis.add(ni)
+                    queue.append(ni)
+        if sum(mol.GetAtomWithIdx(x).GetFormalCharge() for x in comp) != 0:
+            # 1,3-conjugated dipolar unit across a bridging atom inside part_atoms
+            comp = set(part_set)
+            for x in charged:
+                vis.add(x)
+        for x in comp:
+            units[x] = comp
+    return units
+
+
+def _close_under_dipolar(sub: set[int], units: dict[int, set[int]]) -> list[int]:
+    out = set(sub)
+    changed = True
+    while changed:
+        changed = False
+        for a in list(out):
+            u = units.get(a)
+            if u and not u.issubset(out):
+                out |= u
+                changed = True
+    return sorted(out)
+
+
+def _refine_oov_part(
+    mol: Chem.Mol,
+    part_atoms: list[int],
+    vocab_set: set[str],
+) -> list[tuple[list[int], str, list[dict[int, int]]]]:
+    """Split an out-of-vocabulary scaffold/group into maximal known sub-motifs + elementary units."""
+    part_set = set(part_atoms)
+    dipolar = _dipolar_units(mol, part_atoms)
+    sssr = [_close_under_dipolar(set(r), dipolar) for r in Chem.GetSymmSSSR(mol) if set(r) <= part_set]
+    candidates: list[tuple[int, str, tuple[int, ...], list[dict[int, int]]]] = []
+    seen_sets: set[tuple[int, ...]] = set()
+    raw_sets: list[list[int]] = [s for s in sssr if len(s) <= MAX_MOTIF_ATOMS]
+    for i in range(len(sssr)):
+        si = set(sssr[i])
+        for j in range(i + 1, len(sssr)):
+            sj = set(sssr[j])
+            if si & sj:
+                merged = _close_under_dipolar(si | sj, dipolar)
+                if len(merged) <= MAX_MOTIF_ATOMS:
+                    raw_sets.append(merged)
+    for sub in raw_sets:
+        key = tuple(sub)
+        if key in seen_sets:
+            continue
+        seen_sets.add(key)
+        hit = _try_vocab_piece(mol, sub, vocab_set, require_kekule=True)
+        if hit is not None:
+            name, maps = hit
+            candidates.append((-len(sub), name, key, maps))
+    candidates.sort(key=lambda x: (x[0], x[1], x[2]))
+    covered: set[int] = set()
+    pieces: list[tuple[list[int], str, list[dict[int, int]]]] = []
+    for _, name, key, maps in candidates:
+        if any(a in covered for a in key):
+            continue
+        covered.update(key)
+        pieces.append((list(key), name, maps))
+    uncovered = [a for a in sorted(part_atoms) if a not in covered]
+    if uncovered:
+        uncov_set = set(uncovered)
+        visited: set[int] = set()
+        for start in uncovered:
+            if start in visited:
+                continue
+            comp = []
+            queue = [start]
+            visited.add(start)
+            while queue:
+                cur = queue.pop()
+                comp.append(cur)
+                for nb in mol.GetAtomWithIdx(cur).GetNeighbors():
+                    ni = nb.GetIdx()
+                    if ni in uncov_set and ni not in visited:
+                        visited.add(ni)
+                        queue.append(ni)
+            comp = _close_under_dipolar(set(comp), dipolar)
+            for x in comp:
+                visited.add(x)
+            if len(comp) > 1:
+                hit = _try_vocab_piece(mol, comp, vocab_set, require_kekule=True)
+                if hit is not None:
+                    pieces.append((comp, hit[0], hit[1]))
+                    continue
+            # Decompose into indivisible neutral dipolar units + neutral single atoms.
+            sub_done: set[int] = set()
+            for atom_idx in comp:
+                if atom_idx in sub_done:
+                    continue
+                unit = sorted(dipolar.get(atom_idx, {atom_idx}))
+                sub_done.update(unit)
+                hit = _try_vocab_piece(mol, unit, vocab_set, require_kekule=True)
+                if hit is None:
+                    raise Skip("elementary dipolar or single-atom fallback outside vocabulary")
+                pieces.append((unit, hit[0], hit[1]))
+    pieces.sort(key=lambda p: p[0][0])
+    return pieces
+
+
+def decompose_hybrid(smiles: str, vocab_set: set[str]) -> list:
+    """Hybrid 'Motif + Ring-Closure' canonical tokenizer.
+
+    Uses standard whole-motif decomposition whenever every motif belongs to `vocab_set`
+    and forms a tree; otherwise refines only out-of-vocabulary scaffolds into maximal
+    in-vocabulary sub-motifs + single atoms and emits mid-generation `["C", back]`
+    ring-closure operations for non-tree bonds.
+    """
+    canon_smi = identity(plain(smiles))
+    mol = plain(canon_smi)
+    if mol.GetNumAtoms() == 0:
+        raise Skip("no heavy atom")
+    if len(Chem.GetMolFrags(mol)) != 1:
+        raise Skip("disconnected")
+    raw_parts = partition(mol)
+    parts: list[list[int]] = []
+    names: list[str] = []
+    maps: list[list[dict[int, int]]] = []
+    all_in_vocab = True
+    for p_atoms in raw_parts:
+        hit = _try_vocab_piece(mol, p_atoms, vocab_set, require_kekule=False)
+        if hit is not None:
+            parts.append(p_atoms)
+            names.append(hit[0])
+            maps.append(hit[1])
+        else:
+            all_in_vocab = False
+            for sub_atoms, sub_name, sub_maps in _refine_oov_part(mol, p_atoms, vocab_set):
+                parts.append(sub_atoms)
+                names.append(sub_name)
+                maps.append(sub_maps)
+
+    owner = {}
+    for m, p_atoms in enumerate(parts):
+        for a in p_atoms:
+            owner[a] = m
+
+    inter_bonds = []
+    for b_idx, bond in enumerate(mol.GetBonds()):
+        u, v = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+        if owner[u] != owner[v]:
+            inter_bonds.append((b_idx, u, v, ORDER[bond.GetBondType()]))
+
+    # Fast path: pure motif tree when no ring closure is needed!
+    if all_in_vocab and len(inter_bonds) == len(parts) - 1:
+        return decompose(canon_smi)
+
+    # If refined pieces still happen to form a tree (e.g. an acyclic rare functional group split),
+    # or form a cyclic motif multigraph (unseen polycyclic scaffold!), serialize with dynamic DFS + CLOSE.
+    adj_bonds: dict[int, list[tuple[int, int, int, int, int]]] = collections.defaultdict(list)
+    for b_idx, u, v, order in inter_bonds:
+        adj_bonds[owner[u]].append((b_idx, u, order, owner[v], v))
+        adj_bonds[owner[v]].append((b_idx, v, order, owner[u], u))
+
+    visited = [False] * len(parts)
+    used_bonds: set[int] = set()
+    chosen_map: list[dict[int, int] | None] = [None] * len(parts)
+    machine_idx: dict[int, int] = {}
+
+    def pick_map(m: int, entry_mol_atom: int | None) -> dict[int, int]:
+        if entry_mol_atom is None:
+            return min(maps[m], key=lambda mp: tuple(mp[a] for a in sorted(parts[m])))
+        return min(maps[m], key=lambda mp: (mp[entry_mol_atom], tuple(mp[a] for a in sorted(parts[m]))))
+
+    def dfs(m: int, entry_mol_atom: int | None, cur_atoms: int) -> tuple[list, int]:
+        visited[m] = True
+        mp = pick_map(m, entry_mol_atom)
+        chosen_map[m] = mp
+        for a in parts[m]:
+            machine_idx[a] = cur_atoms + mp[a]
+        cur_atoms += len(parts[m])
+        seq: list = []
+
+        # 1. Emit ring closures to already-visited motifs immediately while cur_atoms is exact.
+        closures = []
+        for b_idx, u, order, other, v in adj_bonds[m]:
+            if b_idx not in used_bonds and visited[other]:
+                back = (cur_atoms - 1) - machine_idx[v]
+                closures.append((mp[u], order, back, b_idx))
+        closures.sort()
+        for a_loc, order, back, b_idx in closures:
+            used_bonds.add(b_idx)
+            seq += [["A", a_loc], ["B", order], ["C", back]]
+
+        # 2. Traverse unvisited neighbor motifs in canonical order.
+        while True:
+            candidates = []
+            for b_idx, u, order, other, v in adj_bonds[m]:
+                if b_idx not in used_bonds and not visited[other]:
+                    other_mp = pick_map(other, v)
+                    candidates.append((mp[u], order, names[other], other_mp[v], other, v, b_idx))
+            if not candidates:
+                break
+            candidates.sort()
+            a_loc, order, other_name, b_loc, other, v, b_idx = candidates[0]
+            used_bonds.add(b_idx)
+            child_seq, cur_atoms = dfs(other, v, cur_atoms)
+            seq += [["A", a_loc], ["B", order], ["M", other_name], ["A", b_loc]] + child_seq + [["E"]]
+        return seq, cur_atoms
+
+    root = min(range(len(parts)), key=lambda m: (-len(parts[m]), names[m], parts[m][0]))
+    body_seq, _ = dfs(root, None, 0)
+    if not all(visited):
+        raise Skip("disconnected motif graph")
+    tokens = [["M", names[root]]] + body_seq + [["E"]]
+    if assemble(tokens) != canon_smi:
+        raise Skip("hybrid round trip differs")
+    return tokens
+
+
 def convert(smiles: str) -> dict:
     """Tokens of one molecule, or the reason it is skipped."""
     try:
@@ -393,7 +735,7 @@ MOTIF_BASE = 37
 ELEMENTS = [6, 1, 7, 8, 9, 15, 16, 17, 35, 53]  # C H N O F P S Cl Br I
 
 
-def token_ids(tokens: list) -> list[int]:
+def token_ids(tokens: list, num_motifs: int | None = None) -> list[int]:
     out = []
     for token in tokens:
         if token[0] == "E":
@@ -402,6 +744,10 @@ def token_ids(tokens: list) -> list[int]:
             out.append(BOND_BASE + token[1])
         elif token[0] == "A":
             out.append(ATOM_BASE + token[1])
+        elif token[0] == "C":
+            if num_motifs is None:
+                raise ValueError("ring-closure token requires num_motifs")
+            out.append(MOTIF_BASE + num_motifs + token[1])
         else:
             out.append(MOTIF_BASE + token[1])
     return out
@@ -511,6 +857,7 @@ def main(argv: list[str] | None = None) -> int:
             "count": counts[name],
             "elements": elements,
             "free": free,
+            "charges": [a.GetFormalCharge() for a in kekule.GetAtoms()],
             "bonds": [[b.GetBeginAtomIdx(), b.GetEndAtomIdx(), ORDER[b.GetBondType()]] for b in kekule.GetBonds()],
             "ring": ref.GetRingInfo().NumRings() > 0,
         })

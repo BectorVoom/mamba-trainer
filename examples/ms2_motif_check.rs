@@ -19,12 +19,23 @@ use mamba3::error::Result;
 use mamba3::models::ms2::motif::{Formula, text};
 
 fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut hybrid = false;
+    let mut lookahead = false;
+    let mut args = Vec::new();
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--hybrid" => hybrid = true,
+            "--lookahead" => lookahead = true,
+            _ => args.push(arg),
+        }
+    }
     if args.len() < 2 || args.len() > 3 {
-        eprintln!("usage: ms2_motif_check <vocab-file> <sequences-file> [<budgets-file>]");
+        eprintln!("usage: ms2_motif_check [--hybrid] [--lookahead] <vocab-file> <sequences-file> [<budgets-file>]");
         std::process::exit(2);
     }
-    let vocab = text::vocab(&std::fs::read_to_string(&args[0])?)?;
+    let vocab = text::vocab(&std::fs::read_to_string(&args[0])?)?
+        .with_hybrid(hybrid)
+        .with_lookahead(lookahead);
     let sequences = std::fs::read_to_string(&args[1])?;
     let budgets: Option<Vec<Option<Formula>>> = match args.get(2) {
         Some(path) => Some(

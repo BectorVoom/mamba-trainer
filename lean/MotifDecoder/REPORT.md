@@ -34,8 +34,9 @@ zero warnings, no `sorry`, no `axiom`, no `native_decide`.
 | `MotifDecoder/Connectivity.lean` | Item 6. |
 | `MotifDecoder/Grammar.lean` | Item 7. |
 | `MotifDecoder/Bridge.lean` | Extra: every accepted sequence is a sentence of the grammar. |
+| `MotifDecoder/Lookahead.lean` | Hybrid motif + ring-closure (`HToken.close back`) + dipolar formal charges + RDBE & hydrogen-interval lookahead pruning (`computeBounds`, `hInterval`, `rdbeTwoInterval`, `lookaheadOK`, `checkH`) and formal soundness/completeness proofs. |
 | `MotifDecoder/Axioms.lean` | `#print axioms` for every main theorem (built with the library). |
-| `Main.lean` | `motifcheck`; imports only `MotifDecoder/Basic.lean`. |
+| `Main.lean` | `motifcheck [--hybrid] [--lookahead]`; runs `check` or `checkH`. |
 | `test/` | Tiny vocabulary, sequences, budgets and the executable's output on them (`expected*.txt`, which `tests/ms2_motif.rs` holds the Rust machine to); `crosscheck.py` (differential test). |
 
 ## The machine
@@ -199,6 +200,47 @@ theorem Accepted.exists_tree (h : Accepted V B ts) : ∃ t, serialize t = ts
 
 Every accepted sequence is the serialization of exactly one motif tree.
 
+### 8. Hybrid ring-closure, dipolar neutrality, and RDBE & hydrogen-interval lookahead soundness — proven
+
+`MotifDecoder/Lookahead.lean` extends the machine to `HState` and `HToken` (adding
+mid-generation ring closures `HToken.close back` in `afterBond a o` and per-motif
+formal charges `Q : ChargeTable`), extracts per-element bounds `computeBounds V`,
+and proves that RDBE & hydrogen-interval lookahead pruning is **100% sound and
+complete** (zero false prunes in both pure-motif and hybrid ring-closure modes,
+for both neutral and dipolar vocabularies):
+
+```lean
+theorem computedBounds_wf (hV : VocabWF V) : BoundsWF V (computeBounds V)
+theorem rdbeTwoInterval_iff_lookaheadOK (V : Vocab) (L : LookaheadBounds) (hybrid : Bool)
+    (b : Budget) (s : HState) :
+    (match rdbeTwoInterval V L hybrid b s with
+      | none => false
+      | some (rMin, rMax) => decide (rMin ≤ targetRdbeTwo L b) && decide (targetRdbeTwo L b ≤ rMax))
+      = lookaheadOK V L hybrid b s
+theorem AcceptedBase.netCharge_zero (hV : VocabWF V) (hQ : DipolarVocabWF V Q)
+    (hAcc : AcceptedBase V Q hybrid B ts s) :
+    s.charges.length = s.natoms ∧ s.charges.sum = 0
+theorem completable_lookaheadOK (hV : VocabWF V) (hL : BoundsWF V L)
+    (hi : HInv V Q (some b) s)
+    (hRun : runBase V Q hybrid (some b) s tail = some sDone)
+    (hDone : sDone.phase = .done) :
+    lookaheadOK V L hybrid b s = true
+theorem stepLookahead_complete (hV : VocabWF V) (hL : BoundsWF V L)
+    (hi : HInv V Q (some b) s)
+    (hRun : runBase V Q hybrid (some b) s (t :: ts) = some sDone)
+    (hDone : sDone.phase = .done) :
+    allowedLookahead V Q L hybrid (some b) s t = true
+theorem acceptedLookahead_iff_acceptedBase (hV : VocabWF V) (hL : BoundsWF V L) :
+    AcceptedLookahead V Q L hybrid (some b) ts s ↔
+      AcceptedBase V Q hybrid (some b) ts s
+theorem acceptedLookahead_computeBounds_iff (hV : VocabWF V) :
+    AcceptedLookahead V Q (computeBounds V) hybrid (some b) ts s ↔
+      AcceptedBase V Q hybrid (some b) ts s
+theorem pure_accepted_implies_acceptedLookahead (hV : VocabWF V) (hL : BoundsWF V L)
+    (hAcc : AcceptedAs V (some b) ts s0) :
+    ∃ s1, AcceptedLookahead V Q L false (some b) (ts.map HToken.ofPure) s1 ∧ s0.matchesH s1
+```
+
 ### Not proven
 
 - **That the Rust and Python machines are the Lean machine.** They are
@@ -256,6 +298,15 @@ the headline theorems:
 'MotifDecoder.parse_serialize' depends on axioms: [propext, Quot.sound]
 'MotifDecoder.parse_eq_some_iff' depends on axioms: [propext, Quot.sound]
 'MotifDecoder.Accepted.exists_tree' depends on axioms: [propext, Classical.choice, Quot.sound]
+'MotifDecoder.computedBounds_wf' depends on axioms: [propext, Quot.sound]
+'MotifDecoder.rdbeTwoInterval_iff_lookaheadOK' depends on axioms: [propext, Quot.sound]
+'MotifDecoder.AcceptedBase.netCharge_zero' depends on axioms: [propext, Classical.choice, Quot.sound]
+'MotifDecoder.lookaheadOK_step_backward' depends on axioms: [propext, Classical.choice, Quot.sound]
+'MotifDecoder.completable_lookaheadOK' depends on axioms: [propext, Classical.choice, Quot.sound]
+'MotifDecoder.stepLookahead_complete' depends on axioms: [propext, Classical.choice, Quot.sound]
+'MotifDecoder.acceptedLookahead_iff_acceptedBase' depends on axioms: [propext, Classical.choice, Quot.sound]
+'MotifDecoder.acceptedLookahead_computeBounds_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'MotifDecoder.pure_accepted_implies_acceptedLookahead' depends on axioms: [propext, Classical.choice, Quot.sound]
 ```
 
 ## Build and run

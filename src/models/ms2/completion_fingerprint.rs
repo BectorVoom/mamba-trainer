@@ -71,16 +71,40 @@ use super::completion_data::SplitMix64;
 
 /// Fingerprint width: MIST `morgan4096`.
 pub const FINGERPRINT_BITS: usize = 4096;
+/// Multi-fingerprint width across the 7 non-PubChem RDKit fingerprint families:
+/// ECFP4 `[0..4096)`, ECFP6 `[4096..7374)`, FCFP4 `[7374..8166)`,
+/// RDKit path `[8166..10214)`, Atom pair `[10214..11892)`,
+/// Topological torsion `[11892..12719)`, MACCS `[12719..12858)`.
+/// PubChem fingerprints are strictly excluded.
+pub const MULTI_FINGERPRINT_BITS: usize = 12858;
+/// Exclusive upper offsets of the 7 non-PubChem fingerprint families.
+pub const MULTI_FINGERPRINT_FAMILY_ENDS: [u16; 7] = [4096, 7374, 8166, 10214, 11892, 12719, 12858];
+/// Number of non-PubChem fingerprint families (`1..=7`, row `0` is padding).
+pub const FINGERPRINT_FAMILY_ROWS: usize = 8;
 /// Fingerprint token slots per query (the request layer's limit).
 pub const FINGERPRINT_SLOTS: usize = 128;
 /// Token id rows: padding row 0 plus `1 + bit`.
 pub const FINGERPRINT_TOKEN_ROWS: usize = FINGERPRINT_BITS + 1;
 /// Confidence bucket rows: padding row 0 plus buckets `1..=8`.
 pub const FINGERPRINT_BUCKET_ROWS: usize = 9;
+/// Signed confidence bucket rows: padding row 0, positive buckets `1..=8`,
+/// and confident negative (`OFF`) buckets `9..=16`.
+pub const FINGERPRINT_SIGNED_BUCKET_ROWS: usize = 17;
 /// Confidence buckets over `[0, 1]`.
 pub const FINGERPRINT_BUCKETS: usize = 8;
 /// Set-mixing rounds of [`FingerprintEncoder`].
 pub const FINGERPRINT_ROUNDS: usize = 2;
+
+/// Family id (`1..=7`) of a global non-PubChem bit index, or `0` if out of range.
+#[inline]
+pub fn fingerprint_family_id(bit: u16) -> u32 {
+    for (idx, &end) in MULTI_FINGERPRINT_FAMILY_ENDS.iter().enumerate() {
+        if bit < end {
+            return (idx + 1) as u32;
+        }
+    }
+    0
+}
 
 /// Which numbers of `fp_mist_noise.json` the sampler uses: `n_bins` must be
 /// 20.
@@ -135,16 +159,27 @@ impl SparseFingerprint {
     /// [`FINGERPRINT_BITS`], every probability in `(0, 1]` and finite.
     /// Anything else is [`Error::Config`].
     pub fn validate(&self) -> Result<()> {
+        self.validate_with(FINGERPRINT_BITS, false)
+    }
+
+    /// Check `entries` against custom `max_bits` and optional signed negative
+    /// confidence entries (`[-1.0, 0.0)` for confident `OFF`, `(0.0, 1.0]` for `ON`).
+    pub fn validate_with(&self, max_bits: usize, allow_signed: bool) -> Result<()> {
         let mut prev: Option<u16> = None;
         for (i, &(bit, prob)) in self.entries.iter().enumerate() {
-            if usize::from(bit) >= FINGERPRINT_BITS {
+            if usize::from(bit) >= max_bits {
                 return Err(Error::config(format!(
-                    "SparseFingerprint::validate: entry {i} bit {bit} is past {FINGERPRINT_BITS}"
+                    "SparseFingerprint::validate: entry {i} bit {bit} is past {max_bits}"
                 )));
             }
-            if !(prob.is_finite() && prob > 0.0 && prob <= 1.0) {
+            let prob_ok = if allow_signed {
+                prob.is_finite() && prob != 0.0 && (-1.0..=1.0).contains(&prob)
+            } else {
+                prob.is_finite() && prob > 0.0 && prob <= 1.0
+            };
+            if !prob_ok {
                 return Err(Error::config(format!(
-                    "SparseFingerprint::validate: entry {i} bit {bit} probability {prob} is not in (0, 1]"
+                    "SparseFingerprint::validate: entry {i} bit {bit} probability {prob} is outside domain (signed={allow_signed})"
                 )));
             }
             if let Some(p) = prev
@@ -163,18 +198,100 @@ impl SparseFingerprint {
     /// `bits` may repeat or arrive unsorted; duplicates collapse. Out-of-range
     /// indices are [`Error::Config`].
     pub fn from_bits(bits: &[u16]) -> Result<Self> {
+        Self::from_bits_with(bits, FINGERPRINT_BITS)
+    }
+
+    /// [`from_bits`](Self::from_bits) for custom `max_bits`.
+    pub fn from_bits_with(bits: &[u16], max_bits: usize) -> Result<Self> {
         let mut sorted = bits.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
         for &bit in &sorted {
-            if usize::from(bit) >= FINGERPRINT_BITS {
+            if usize::from(bit) >= max_bits {
                 return Err(Error::config(format!(
-                    "SparseFingerprint::from_bits: bit {bit} is past {FINGERPRINT_BITS}"
+                    "SparseFingerprint::from_bits: bit {bit} is past {max_bits}"
                 )));
             }
         }
         Ok(Self {
             entries: sorted.into_iter().map(|bit| (bit, 1.0)).collect(),
+        })
+    }
+
+    /// Family-stratified exact fingerprint builder avoiding `from_bits_with`'s
+    /// ascending-index tie-break (`[0..4096)` truncation). Allocates `slots`
+    /// across the 7 non-PubChem families proportionally (`[52, 36, 22, 24, 24, 18, 16]`
+    /// at 192 slots, overflowing unused quota across active families) using a
+    /// deterministic bit hash within each family. Selected winners receive `1.0`
+    /// and overflow bits receive `0.88` (still bucket `8`), so `tokens_with(slots)`
+    /// selects the exact 7-family-stratified subset.
+    pub fn from_bits_stratified(bits: &[u16], max_bits: usize, slots: usize) -> Result<Self> {
+        let mut sorted = bits.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        for &bit in &sorted {
+            if usize::from(bit) >= max_bits {
+                return Err(Error::config(format!(
+                    "SparseFingerprint::from_bits_stratified: bit {bit} is past {max_bits}"
+                )));
+            }
+        }
+        if sorted.len() <= slots || slots == 0 || max_bits != MULTI_FINGERPRINT_BITS {
+            return Ok(Self {
+                entries: sorted.into_iter().map(|bit| (bit, 1.0)).collect(),
+            });
+        }
+        const BASE_QUOTA_192: [usize; 7] = [52, 36, 22, 24, 24, 18, 16];
+        let mut fam_lists: [Vec<u16>; 7] = Default::default();
+        for &bit in &sorted {
+            let f = fingerprint_family_id(bit).saturating_sub(1) as usize;
+            if f < 7 {
+                fam_lists[f].push(bit);
+            }
+        }
+        let bit_hash = |b: u16| -> u64 {
+            let mut z = (u64::from(b) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z ^ (z >> 31)
+        };
+        for list in &mut fam_lists {
+            list.sort_by_key(|&b| (bit_hash(b), b));
+        }
+        let mut quotas = [0usize; 7];
+        let mut assigned = 0usize;
+        for f in 0..7 {
+            let q = ((BASE_QUOTA_192[f] * slots) / 192).max(usize::from(!fam_lists[f].is_empty()));
+            let take = q.min(fam_lists[f].len()).min(slots.saturating_sub(assigned));
+            quotas[f] = take;
+            assigned += take;
+        }
+        while assigned < slots {
+            let mut progressed = false;
+            for f in 0..7 {
+                if assigned >= slots {
+                    break;
+                }
+                if quotas[f] < fam_lists[f].len() {
+                    quotas[f] += 1;
+                    assigned += 1;
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+        let mut chosen: HashSet<u16> = HashSet::with_capacity(slots);
+        for f in 0..7 {
+            for &b in fam_lists[f].iter().take(quotas[f]) {
+                chosen.insert(b);
+            }
+        }
+        Ok(Self {
+            entries: sorted
+                .into_iter()
+                .map(|bit| (bit, if chosen.contains(&bit) { 1.0 } else { 0.88 }))
+                .collect(),
         })
     }
 
@@ -184,6 +301,19 @@ impl SparseFingerprint {
     /// below-threshold ones (never an error); out-of-range indices and
     /// probabilities above 1 are [`Error::Config`]. Output sorted by index.
     pub fn from_probabilities(pairs: &[(u16, f32)], threshold: f32) -> Result<Self> {
+        Self::from_probabilities_with(pairs, threshold, FINGERPRINT_BITS, false)
+    }
+
+    /// [`from_probabilities`](Self::from_probabilities) with custom `max_bits`
+    /// and optional signed negative entries (`prob < 0` with `|prob| >= threshold`
+    /// representing confident `OFF` evidence). Duplicate bit indices keep the
+    /// entry of larger magnitude `|prob|`.
+    pub fn from_probabilities_with(
+        pairs: &[(u16, f32)],
+        threshold: f32,
+        max_bits: usize,
+        allow_signed: bool,
+    ) -> Result<Self> {
         if !(threshold.is_finite() && threshold > 0.0 && threshold <= 1.0) {
             return Err(Error::config(format!(
                 "SparseFingerprint::from_probabilities: threshold {threshold} is not in (0, 1]"
@@ -191,28 +321,40 @@ impl SparseFingerprint {
         }
         let mut kept: Vec<(u16, f32)> = Vec::new();
         for &(bit, prob) in pairs {
-            if usize::from(bit) >= FINGERPRINT_BITS {
+            if usize::from(bit) >= max_bits {
                 return Err(Error::config(format!(
-                    "SparseFingerprint::from_probabilities: bit {bit} is past {FINGERPRINT_BITS}"
+                    "SparseFingerprint::from_probabilities: bit {bit} is past {max_bits}"
                 )));
             }
-            if prob > 1.0 || (prob.is_finite() && prob <= 0.0) {
-                if prob > 1.0 {
+            if allow_signed {
+                if prob.is_finite() && prob.abs() > 1.0 {
                     return Err(Error::config(format!(
-                        "SparseFingerprint::from_probabilities: bit {bit} probability {prob} exceeds 1"
+                        "SparseFingerprint::from_probabilities: bit {bit} signed value {prob} exceeds [-1, 1]"
                     )));
                 }
-                continue;
+                if !prob.is_finite() || prob.abs() < threshold {
+                    continue;
+                }
+                kept.push((bit, prob));
+            } else {
+                if prob > 1.0 || (prob.is_finite() && prob <= 0.0) {
+                    if prob > 1.0 {
+                        return Err(Error::config(format!(
+                            "SparseFingerprint::from_probabilities: bit {bit} probability {prob} exceeds 1"
+                        )));
+                    }
+                    continue;
+                }
+                if !prob.is_finite() || prob < threshold {
+                    continue;
+                }
+                kept.push((bit, prob));
             }
-            if !prob.is_finite() || prob < threshold {
-                continue;
-            }
-            kept.push((bit, prob));
         }
-        kept.sort_by_key(|&(bit, _)| bit);
+        kept.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.abs().total_cmp(&a.1.abs())));
         kept.dedup_by_key(|&mut (bit, _)| bit);
         let out = Self { entries: kept };
-        out.validate()?;
+        out.validate_with(max_bits, allow_signed)?;
         Ok(out)
     }
 
@@ -228,6 +370,21 @@ impl SparseFingerprint {
         bucket.clamp(1, FINGERPRINT_BUCKETS as u32)
     }
 
+    /// Signed confidence bucket: `1..=8` for `prob > 0`, `9..=16` for `prob < 0`
+    /// (`8 + ceil(|prob| * 8)`), and `0` otherwise.
+    pub fn signed_bucket(prob: f32) -> u32 {
+        if !prob.is_finite() || prob == 0.0 {
+            return 0;
+        }
+        if prob > 0.0 {
+            Self::bucket(prob)
+        } else {
+            let mag = (-prob).clamp(0.0, 1.0);
+            let b = (f32::from(FINGERPRINT_BUCKETS as u8) * mag).ceil() as u32;
+            FINGERPRINT_BUCKETS as u32 + b.clamp(1, FINGERPRINT_BUCKETS as u32)
+        }
+    }
+
     /// Token selection for `slots` slots: the at most `slots` entries with
     /// the highest probability (ties by lower bit index) as token ids
     /// (`1 + bit`, 0 is padding), confidence bucket ids (`1..=8`, 0 is
@@ -237,11 +394,17 @@ impl SparseFingerprint {
     /// order-invariant so this order carries no signal. See
     /// [`dropped`](SparseFingerprint::dropped) for the slot-limit loss.
     pub fn tokens(&self, slots: usize) -> (Vec<u32>, Vec<u32>, Vec<f32>) {
+        self.tokens_with(slots, false)
+    }
+
+    /// Token selection for `slots` slots, optionally using signed ON/OFF buckets
+    /// (`1..=8` ON, `9..=16` OFF) ordered by magnitude `|prob|` descending.
+    pub fn tokens_with(&self, slots: usize, signed: bool) -> (Vec<u32>, Vec<u32>, Vec<f32>) {
         let mut order: Vec<usize> = (0..self.entries.len()).collect();
         order.sort_by(|&a, &b| {
-            self.entries[b]
-                .1
-                .total_cmp(&self.entries[a].1)
+            let sa = if signed { self.entries[a].1.abs() } else { self.entries[a].1 };
+            let sb = if signed { self.entries[b].1.abs() } else { self.entries[b].1 };
+            sb.total_cmp(&sa)
                 .then_with(|| self.entries[a].0.cmp(&self.entries[b].0))
         });
         let take = order.len().min(slots);
@@ -251,7 +414,11 @@ impl SparseFingerprint {
         for (s, &e) in order.iter().take(take).enumerate() {
             let (bit, prob) = self.entries[e];
             ids[s] = u32::from(bit) + 1;
-            buckets[s] = Self::bucket(prob);
+            buckets[s] = if signed {
+                Self::signed_bucket(prob)
+            } else {
+                Self::bucket(prob)
+            };
             valid[s] = 1.0;
         }
         (ids, buckets, valid)
@@ -290,6 +457,16 @@ impl FingerprintBatch {
     /// [`tokens`](SparseFingerprint::tokens) per query. Empty input is
     /// [`Error::Config`].
     pub fn build(fingerprints: &[SparseFingerprint], slots: usize) -> Result<Self> {
+        Self::build_with(fingerprints, slots, FINGERPRINT_BITS, false)
+    }
+
+    /// [`build`](Self::build) with custom `max_bits` and optional signed ON/OFF buckets.
+    pub fn build_with(
+        fingerprints: &[SparseFingerprint],
+        slots: usize,
+        max_bits: usize,
+        signed: bool,
+    ) -> Result<Self> {
         if fingerprints.is_empty() {
             return Err(Error::config(
                 "FingerprintBatch::build: needs at least one query".to_string(),
@@ -300,8 +477,8 @@ impl FingerprintBatch {
         let mut bucket_ids = vec![0u32; queries * slots];
         let mut valid = vec![0.0f32; queries * slots];
         for (b, fp) in fingerprints.iter().enumerate() {
-            fp.validate()?;
-            let (ids, buckets, mask) = fp.tokens(slots);
+            fp.validate_with(max_bits, signed)?;
+            let (ids, buckets, mask) = fp.tokens_with(slots, signed);
             for s in 0..slots {
                 token_ids[b * slots + s] = ids[s];
                 bucket_ids[b * slots + s] = buckets[s];
@@ -339,7 +516,19 @@ impl FingerprintBatch {
     /// below 9 with 0 exactly where invalid and `1..=8` where valid.
     /// Anything else is [`Error::Config`].
     pub fn validate(&self) -> Result<()> {
+        self.validate_with(FINGERPRINT_BITS, false)
+    }
+
+    /// Check the host arrays against custom `max_bits` and optional signed buckets (`1..=16`).
+    pub fn validate_with(&self, max_bits: usize, signed: bool) -> Result<()> {
         let (b, s) = (self.queries, self.slots);
+        let token_rows = (max_bits + 1) as u32;
+        let bucket_rows = if signed {
+            FINGERPRINT_SIGNED_BUCKET_ROWS as u32
+        } else {
+            FINGERPRINT_BUCKET_ROWS as u32
+        };
+        let max_bucket = bucket_rows - 1;
         if self.token_ids.len() != b * s {
             return Err(Error::config(format!(
                 "FingerprintBatch::validate: token_ids holds {} entries for {b} queries of {s} slots",
@@ -366,16 +555,14 @@ impl FingerprintBatch {
             }
             let id = self.token_ids[i];
             let bucket = self.bucket_ids[i];
-            if id >= FINGERPRINT_TOKEN_ROWS as u32 {
+            if id >= token_rows {
                 return Err(Error::config(format!(
-                    "FingerprintBatch::validate: token_ids[{i}] is {id} (needs below {})",
-                    FINGERPRINT_TOKEN_ROWS
+                    "FingerprintBatch::validate: token_ids[{i}] is {id} (needs below {token_rows})"
                 )));
             }
-            if bucket >= FINGERPRINT_BUCKET_ROWS as u32 {
+            if bucket >= bucket_rows {
                 return Err(Error::config(format!(
-                    "FingerprintBatch::validate: bucket_ids[{i}] is {bucket} (needs below {})",
-                    FINGERPRINT_BUCKET_ROWS
+                    "FingerprintBatch::validate: bucket_ids[{i}] is {bucket} (needs below {bucket_rows})"
                 )));
             }
             if v == 0.0 {
@@ -395,9 +582,9 @@ impl FingerprintBatch {
                         "FingerprintBatch::validate: token_ids[{i}] is 0 in a valid slot (needs 1 + bit)"
                     )));
                 }
-                if !(1..=FINGERPRINT_BUCKETS as u32).contains(&bucket) {
+                if !(1..=max_bucket).contains(&bucket) {
                     return Err(Error::config(format!(
-                        "FingerprintBatch::validate: bucket_ids[{i}] is {bucket} in a valid slot (needs 1..=8)"
+                        "FingerprintBatch::validate: bucket_ids[{i}] is {bucket} in a valid slot (needs 1..={max_bucket})"
                     )));
                 }
             }
@@ -461,84 +648,243 @@ impl<R: Runtime, E: FloatElem> Module<R, E> for FingerprintRound<R, E> {
     }
 }
 
+/// Pre-norm multi-head self-attention + FFN round of [`FingerprintEncoder`].
+struct FingerprintAttnRound<R: Runtime, E: FloatElem> {
+    norm1: RmsNorm<R, E>,
+    q: Linear<R, E>,
+    k: Linear<R, E>,
+    v: Linear<R, E>,
+    o: Linear<R, E>,
+    norm2: RmsNorm<R, E>,
+    ffn_in: Linear<R, E>,
+    ffn_out: Linear<R, E>,
+}
+
+impl<R: Runtime, E: FloatElem> Module<R, E> for FingerprintAttnRound<R, E> {
+    fn visit(&self, visitor: &mut ModuleVisitor<'_, R, E>) {
+        visitor.child("norm1", &self.norm1);
+        visitor.child("q", &self.q);
+        visitor.child("k", &self.k);
+        visitor.child("v", &self.v);
+        visitor.child("o", &self.o);
+        visitor.child("norm2", &self.norm2);
+        visitor.child("ffn_in", &self.ffn_in);
+        visitor.child("ffn_out", &self.ffn_out);
+    }
+}
+
+/// Configuration of [`FingerprintEncoder::init_with`].
+#[derive(Clone, Copy, Debug)]
+pub struct FingerprintEncoderConfig {
+    /// Hidden width of the fingerprint encoder.
+    pub d_model: usize,
+    /// Number of addressable fingerprint bits (`0..fingerprint_bits`).
+    pub fingerprint_bits: usize,
+    /// Whether negative signed values map to confident-OFF buckets (`9..=16`).
+    pub signed_buckets: bool,
+    /// Whether to add non-PubChem family embeddings (`ECFP4`, `ECFP6`, `FCFP4`, `RDKitPath`, `AtomPair`, `TopTorsion`, `MACCS`).
+    pub use_family_emb: bool,
+    /// Number of self-attention heads (`0` selects the legacy two-round mean-pooling mixer).
+    pub attention_heads: usize,
+}
+
+impl FingerprintEncoderConfig {
+    /// Legacy 4,096-bit unsigned mean-pooling configuration.
+    pub fn legacy(d_model: usize) -> Self {
+        Self {
+            d_model,
+            fingerprint_bits: FINGERPRINT_BITS,
+            signed_buckets: false,
+            use_family_emb: false,
+            attention_heads: 0,
+        }
+    }
+}
+
 /// Permutation-invariant encoder of the fingerprint token set.
 ///
-/// Token embeddings (`bit_emb` plus `conf_emb`) are refined by two shared
-/// set-mixing rounds `h = h + out(silu(own(h) + mean(masked mean of h)))`,
-/// each followed by RmsNorm and selection to exact zeros in padding, so
-/// in-range padded ids cannot reach any output bit. There is no position
-/// embedding: the output is invariant to the order of the tokens. The pooled
-/// vector is the masked mean of the token states (exactly zero when no slot
-/// is valid, as in the substructure encoder).
+/// When `attention_heads == 0`, uses the legacy two-round mean-pooling mixer
+/// with exact parameter-name compatibility. When `attention_heads > 0`, uses
+/// two pre-norm multi-head self-attention + SiLU-FFN blocks over the active
+/// fingerprint tokens plus learned salience-gated pooling into `pool_in`.
 pub struct FingerprintEncoder<R: Runtime, E: FloatElem> {
-    /// `[4097, d]` bit table (row 0 is padding, rows `1 + bit`).
+    /// `[max_bits + 1, d]` bit table (row 0 is padding, rows `1 + bit`).
     bit_emb: Param<R, E>,
-    /// `[9, d]` confidence-bucket table (row 0 is padding, rows `1..=8`).
+    /// `[9, d]` or `[17, d]` confidence-bucket table.
     conf_emb: Param<R, E>,
-    /// Set-mixing rounds (always [`FINGERPRINT_ROUNDS`]).
+    /// Optional `[8, d]` non-PubChem family table (`1..=7`, row 0 padding).
+    family_emb: Option<Param<R, E>>,
+    /// Legacy mean-pooling rounds (used when `attention_heads == 0`).
     rounds: Vec<FingerprintRound<R, E>>,
+    /// Multi-head self-attention rounds (used when `attention_heads > 0`).
+    attn_rounds: Vec<FingerprintAttnRound<R, E>>,
+    /// Post-attention RMSNorm matching the unit-RMS output contract of `rounds`.
+    attn_out_norm: Option<RmsNorm<R, E>>,
+    /// Optional `Linear(d, 1)` salience gate for attentive pooling.
+    pool_gate: Option<Linear<R, E>>,
     /// `Linear(d, d)` projection of the pooled fingerprint vector into the
     /// composition row network.
     pool_in: Linear<R, E>,
     /// Residual width.
     d_model: usize,
+    /// Maximum bit count (`4096` or `12858`).
+    fingerprint_bits: usize,
+    /// Whether signed ON/OFF buckets (`1..=16`) are enabled.
+    signed_buckets: bool,
+    /// Self-attention head count (`0` for legacy mean-pool).
+    attention_heads: usize,
 }
 
 impl<R: Runtime, E: FloatElem> Module<R, E> for FingerprintEncoder<R, E> {
     fn visit(&self, visitor: &mut ModuleVisitor<'_, R, E>) {
         visitor.param("bit_emb", &self.bit_emb);
         visitor.param("conf_emb", &self.conf_emb);
+        if let Some(family_emb) = &self.family_emb {
+            visitor.param("family_emb", family_emb);
+        }
         for (r, round) in self.rounds.iter().enumerate() {
             visitor.child_at("round", r, round);
+        }
+        for (r, round) in self.attn_rounds.iter().enumerate() {
+            visitor.child_at("attn_round", r, round);
+        }
+        if let Some(norm) = &self.attn_out_norm {
+            visitor.child("attn_out_norm", norm);
+        }
+        if let Some(gate) = &self.pool_gate {
+            visitor.child("pool_gate", gate);
         }
         visitor.child("pool_in", &self.pool_in);
     }
 }
 
 impl<R: Runtime, E: FloatElem> FingerprintEncoder<R, E> {
-    /// Build the encoder for width `d`.
+    /// Build the legacy encoder for width `d` (exact RNG/checkpoint parity).
     pub fn init(d_model: usize, device: &Device<R>, rng: &mut Rng) -> Self {
+        Self::init_with(&FingerprintEncoderConfig::legacy(d_model), device, rng)
+            .expect("legacy FingerprintEncoderConfig is always valid")
+    }
+
+    /// Build the encoder from `cfg`.
+    pub fn init_with(
+        cfg: &FingerprintEncoderConfig,
+        device: &Device<R>,
+        rng: &mut Rng,
+    ) -> Result<Self> {
+        let d_model = cfg.d_model;
+        if d_model == 0 || cfg.fingerprint_bits == 0 {
+            return Err(Error::config(format!(
+                "FingerprintEncoder::init_with: invalid shape {cfg:?}"
+            )));
+        }
+        if cfg.attention_heads > 0 && !d_model.is_multiple_of(cfg.attention_heads) {
+            return Err(Error::config(format!(
+                "FingerprintEncoder::init_with: d_model {d_model} not divisible by {} heads",
+                cfg.attention_heads
+            )));
+        }
+        let token_rows = cfg.fingerprint_bits + 1;
+        let bucket_rows = if cfg.signed_buckets {
+            FINGERPRINT_SIGNED_BUCKET_ROWS
+        } else {
+            FINGERPRINT_BUCKET_ROWS
+        };
         let bit_emb = Param::new(
             Initializer::Normal {
                 mean: 0.0,
                 std: 0.02,
             }
-            .init(vec![FINGERPRINT_TOKEN_ROWS, d_model], device, rng),
+            .init(vec![token_rows, d_model], device, rng),
         );
         let conf_emb = Param::new(
             Initializer::Normal {
                 mean: 0.0,
                 std: 0.02,
             }
-            .init(vec![FINGERPRINT_BUCKET_ROWS, d_model], device, rng),
+            .init(vec![bucket_rows, d_model], device, rng),
         );
-        let mut rounds = Vec::with_capacity(FINGERPRINT_ROUNDS);
-        for _ in 0..FINGERPRINT_ROUNDS {
-            rounds.push(FingerprintRound {
-                own: LinearConfig::new(d_model, d_model).init(device, rng),
-                mean: LinearConfig::new(d_model, d_model).init(device, rng),
-                out: LinearConfig::new(d_model, d_model).init(device, rng),
-                norm: RmsNormConfig::new(d_model).init(device, rng),
-            });
+        let family_emb = cfg.use_family_emb.then(|| {
+            Param::new(
+                Initializer::Normal {
+                    mean: 0.0,
+                    std: 0.02,
+                }
+                .init(vec![FINGERPRINT_FAMILY_ROWS, d_model], device, rng),
+            )
+        });
+        let mut rounds = Vec::new();
+        let mut attn_rounds = Vec::new();
+        if cfg.attention_heads == 0 {
+            rounds.reserve(FINGERPRINT_ROUNDS);
+            for _ in 0..FINGERPRINT_ROUNDS {
+                rounds.push(FingerprintRound {
+                    own: LinearConfig::new(d_model, d_model).init(device, rng),
+                    mean: LinearConfig::new(d_model, d_model).init(device, rng),
+                    out: LinearConfig::new(d_model, d_model).init(device, rng),
+                    norm: RmsNormConfig::new(d_model).init(device, rng),
+                });
+            }
+        } else {
+            attn_rounds.reserve(FINGERPRINT_ROUNDS);
+            let ffn_hidden = 2 * d_model;
+            let resid_init = Initializer::Normal {
+                mean: 0.0,
+                std: 0.01,
+            };
+            for _ in 0..FINGERPRINT_ROUNDS {
+                attn_rounds.push(FingerprintAttnRound {
+                    norm1: RmsNormConfig::new(d_model).init(device, rng),
+                    q: LinearConfig::new(d_model, d_model).with_bias(false).init(device, rng),
+                    k: LinearConfig::new(d_model, d_model).with_bias(false).init(device, rng),
+                    v: LinearConfig::new(d_model, d_model).with_bias(false).init(device, rng),
+                    o: LinearConfig::new(d_model, d_model)
+                        .with_bias(false)
+                        .with_initializer(resid_init)
+                        .init(device, rng),
+                    norm2: RmsNormConfig::new(d_model).init(device, rng),
+                    ffn_in: LinearConfig::new(d_model, ffn_hidden).init(device, rng),
+                    ffn_out: LinearConfig::new(ffn_hidden, d_model)
+                        .with_initializer(resid_init)
+                        .init(device, rng),
+                });
+            }
         }
-        Self {
+        let attn_out_norm = (cfg.attention_heads > 0)
+            .then(|| RmsNormConfig::new(d_model).init(device, rng));
+        let pool_gate = (cfg.attention_heads > 0).then(|| {
+            LinearConfig::new(d_model, 1)
+                .with_bias(false)
+                .with_initializer(Initializer::Normal {
+                    mean: 0.0,
+                    std: 0.01,
+                })
+                .init(device, rng)
+        });
+        Ok(Self {
             bit_emb,
             conf_emb,
+            family_emb,
             rounds,
+            attn_rounds,
+            attn_out_norm,
+            pool_gate,
             pool_in: LinearConfig::new(d_model, d_model).init(device, rng),
             d_model,
-        }
+            fingerprint_bits: cfg.fingerprint_bits,
+            signed_buckets: cfg.signed_buckets,
+            attention_heads: cfg.attention_heads,
+        })
     }
 
-    /// Encode `batch` into token states `[B, S, d]`: `h = lookup(bit) +
-    /// lookup(bucket)`, selected to exact zeros in padding, then the two
-    /// mixing rounds. No device read.
+    /// Encode `batch` into token states `[B, S, d]` and `[B, S]` validity mask.
+    /// Also prepares a softmax-safe key mask when self-attention is enabled so
+    /// all-padding (`p_empty`) rows remain strictly finite and exact zero.
     pub fn encode_states(
         &self,
         batch: &FingerprintBatch,
         device: &Device<R>,
     ) -> Result<(Var<R, E>, Tensor<R, E>)> {
-        batch.validate()?;
+        batch.validate_with(self.fingerprint_bits, self.signed_buckets)?;
         let uploaded = batch.upload(device)?;
         let (b, s, d) = (batch.queries, batch.slots, self.d_model);
         if b == 0 || s == 0 {
@@ -555,50 +901,110 @@ impl<R: Runtime, E: FloatElem> FingerprintEncoder<R, E> {
                 &Var::ms2_lookup(&self.conf_emb.var_standalone(), &conf_ids)?
                     .reshape(vec![b, s, d])?,
             )?;
+        if let Some(family_emb) = &self.family_emb {
+            let fam_host: Vec<u32> = batch
+                .token_ids
+                .iter()
+                .map(|&tid| {
+                    if tid == 0 {
+                        0
+                    } else {
+                        fingerprint_family_id((tid - 1) as u16)
+                    }
+                })
+                .collect();
+            let fam_ids = IdTensor::from_host(fam_host, vec![flat], device)?;
+            h = h.add(
+                &Var::ms2_lookup(&family_emb.var_standalone(), &fam_ids)?
+                    .reshape(vec![b, s, d])?,
+            )?;
+        }
         h = h.ms2_select_valid(&uploaded.valid)?;
-        for round in &self.rounds {
-            let own_h = round.own.apply(&h)?;
-            // Masked mean exactly as the substructure encoder does it, so the
-            // mean part is exactly zero when no slot is valid.
-            let mean = pooled_mean(&h, &uploaded.valid, device)?;
-            let broadcast = round
-                .mean
-                .apply(&mean)?
-                .unsqueeze(1)?
-                .expand(vec![b, s, d])?;
-            let update = round.out.apply(&own_h.add(&broadcast)?.silu()?)?;
-            h = h.add(&update)?;
-            h = round.norm.apply(&h)?.ms2_select_valid(&uploaded.valid)?;
+        if self.attention_heads == 0 {
+            for round in &self.rounds {
+                let own_h = round.own.apply(&h)?;
+                let mean = pooled_mean(&h, &uploaded.valid, device)?;
+                let broadcast = round
+                    .mean
+                    .apply(&mean)?
+                    .unsqueeze(1)?
+                    .expand(vec![b, s, d])?;
+                let update = round.out.apply(&own_h.add(&broadcast)?.silu()?)?;
+                h = h.add(&update)?;
+                h = round.norm.apply(&h)?.ms2_select_valid(&uploaded.valid)?;
+            }
+        } else {
+            let safe_valid = safe_attention_mask(&batch.valid, b, s, device)?;
+            let heads = self.attention_heads;
+            let hd = d / heads;
+            let scale = 1.0 / (hd as f32).sqrt();
+            for round in &self.attn_rounds {
+                let normed = round.norm1.apply(&h)?;
+                let q = round
+                    .q
+                    .apply(&normed)?
+                    .reshape(vec![b, s, heads, hd])?
+                    .permute(&[0, 2, 1, 3])?;
+                let k = round
+                    .k
+                    .apply(&normed)?
+                    .reshape(vec![b, s, heads, hd])?
+                    .permute(&[0, 2, 1, 3])?;
+                let v = round
+                    .v
+                    .apply(&normed)?
+                    .reshape(vec![b, s, heads, hd])?
+                    .permute(&[0, 2, 1, 3])?;
+                let attn = q.matmul_nt(&k)?.masked_softmax(&safe_valid, scale)?;
+                let ctx = attn
+                    .matmul(&v)?
+                    .permute(&[0, 2, 1, 3])?
+                    .reshape(vec![b, s, d])?;
+                h = h.add(&round.o.apply(&ctx)?)?.ms2_select_valid(&uploaded.valid)?;
+                let ffn = round
+                    .ffn_out
+                    .apply(&round.ffn_in.apply(&round.norm2.apply(&h)?)?.silu()?)?;
+                h = h.add(&ffn)?.ms2_select_valid(&uploaded.valid)?;
+            }
+            if let Some(out_norm) = &self.attn_out_norm {
+                h = out_norm.apply(&h)?.ms2_select_valid(&uploaded.valid)?;
+            }
         }
         Ok((h, uploaded.valid))
     }
 
-    /// Pooled fingerprint vector of `batch`: the masked mean of the token
-    /// states through [`pool_in`](FingerprintEncoder::pool_in) (`Linear(d,
-    /// d)`), exactly zero rows when no slot is valid. No device read.
+    /// Pooled fingerprint vector of `batch`.
     pub fn encode_pooled(&self, batch: &FingerprintBatch, device: &Device<R>) -> Result<Var<R, E>> {
         let (h, valid) = self.encode_states(batch, device)?;
         self.encode_pooled_from_states(&h, &valid, device)
     }
 
-    /// Pooled vector from precomputed states (see
-    /// [`encode_pooled`](Self::encode_pooled)): the masked mean of `h` over
-    /// `valid` through `pool_in`, with rows of queries with no valid slot
-    /// selected back to exact zero (`pool_in` has a bias, so the projection
-    /// of the zero mean would not be zero without this). No device read.
+    /// Pooled vector from precomputed states: masked mean when `pool_gate` is `None`,
+    /// or learned salience-gated attention pooling when `pool_gate` is `Some`,
+    /// always masked to exact zero for queries with zero valid slots.
     pub(crate) fn encode_pooled_from_states(
         &self,
         h: &Var<R, E>,
         valid: &Tensor<R, E>,
         device: &Device<R>,
     ) -> Result<Var<R, E>> {
-        let mean = pooled_mean(h, valid, device)?;
-        let pooled = self.pool_in.apply(&mean)?;
-        // Row mask: 1 where the query holds a valid slot, exact 0 where it
-        // holds none (`len / max(len, 1)` is exactly 0 or 1). This keeps the
-        // documented exact-zero empty pool whatever the learned bias is, and
-        // stays on the composition tape (elementwise ops on the pooled var).
         let b = valid.shape().dim(0);
+        let s = valid.shape().dim(1);
+        let summary = if let Some(gate) = &self.pool_gate {
+            if b == 0 || s == 0 {
+                Var::constant(Tensor::<R, E>::zeros(vec![b, self.d_model], device))
+            } else {
+                let valid_host = valid.to_f32();
+                let safe_valid = safe_attention_mask(&valid_host, b, s, device)?;
+                // `gate(h)` is `[B, S, 1]` -> permute to `[B, 1, S]` for `masked_softmax` against `[B, S]`.
+                let scores = gate.apply(h)?.permute(&[0, 2, 1])?;
+                let weights = scores.masked_softmax(&safe_valid, 1.0)?;
+                weights.matmul(h)?.squeeze(1)?
+            }
+        } else {
+            pooled_mean(h, valid, device)?
+        };
+        let pooled = self.pool_in.apply(&summary)?;
         let len_t = crate::tensor::ops::reduce::sum_dim(valid, 1)?.reshape(vec![b, 1])?;
         let len_var = Var::constant(len_t);
         let one_var = Var::constant(Tensor::<R, E>::ones(vec![b, 1], device));
@@ -606,6 +1012,25 @@ impl<R: Runtime, E: FloatElem> FingerprintEncoder<R, E> {
         let mask = len_var.div(&den)?.expand(vec![b, self.d_model])?;
         pooled.mul(&mask)
     }
+}
+
+/// Build a `[B, S]` mask identical to `valid`, except that any all-zero row gets
+/// `1.0` in column `0` so `masked_softmax` never divides `0 / 0` on empty rows.
+fn safe_attention_mask<R: Runtime, E: FloatElem>(
+    valid: &[f32],
+    b: usize,
+    s: usize,
+    device: &Device<R>,
+) -> Result<Tensor<R, E>> {
+    let mut safe = valid.to_vec();
+    if s > 0 {
+        for row in safe.chunks_exact_mut(s) {
+            if row.iter().all(|&v| v == 0.0) {
+                row[0] = 1.0;
+            }
+        }
+    }
+    Tensor::<R, E>::from_f32(&safe, vec![b, s], device)
 }
 
 /// Masked mean of `h` (`[B, S, d]`) over `valid` (`[B, S]`): `sum / max(len,
@@ -1231,29 +1656,22 @@ fn draw_prob(rng: &mut SplitMix64, hist: &[u64; FINGERPRINT_NOISE_BINS]) -> f32 
 
 /// Format tag of a [`FingerprintChannel`] file.
 pub const FINGERPRINT_CHANNEL_FORMAT: &str = "fingerprint_channel_v1";
+/// Multi-fingerprint / signed format tag of [`FingerprintChannel`].
+pub const FINGERPRINT_CHANNEL_FORMAT_V2: &str = "fingerprint_channel_v2";
 /// Outcomes per channel row: "no token" followed by the eight buckets.
 pub const FINGERPRINT_CHANNEL_OUTCOMES: usize = FINGERPRINT_BUCKETS + 1;
 
 /// Per-bit error channel of a fingerprint predictor, fitted on real
-/// predictions by `tools/ms2/fit_fingerprint_channel.py`.
-///
-/// [`FingerprintNoise`] draws every bit from one pooled histogram, so it
-/// reproduces how often the predictor is right but not which bits it is
-/// right about. The channel keeps one distribution per bit, truth value and
-/// latent quality class: `P(outcome | truth, bit, class)`, where outcome 0
-/// is "no token" (the prediction is below the token threshold) and outcomes
-/// `1..=8` are the confidence buckets of [`SparseFingerprint::bucket`]. A
-/// sample first draws one class for the whole molecule (weights `weights`),
-/// which is what makes a poorly predicted molecule poor across its bits,
-/// then draws every bit independently from that class's rows.
-///
-/// A sampled token's probability is drawn uniformly inside its bucket and
-/// never below the file's threshold, so it lands in the bucket the row named
-/// and survives [`SparseFingerprint::from_probabilities`] at that threshold.
+/// predictions by `tools/ms2/fit_fingerprint_channel.py` (v1: `morgan4096`)
+/// or multi-fingerprint non-PubChem OOF predictions (v2: `multi_no_pubchem`).
 #[derive(Clone, Debug)]
 pub struct FingerprintChannel {
     /// Latent quality classes.
     pub classes: usize,
+    /// Number of fingerprint bits (`4096` for v1, configurable for v2).
+    pub n_bits: usize,
+    /// Number of outcomes per row (`9` unsigned or `17` signed).
+    pub outcomes: usize,
     /// Token threshold the channel was fitted at.
     pub threshold: f32,
     /// Class weights, summing to 1.
@@ -1265,7 +1683,7 @@ pub struct FingerprintChannel {
 }
 
 impl FingerprintChannel {
-    /// Load a `fingerprint_channel_v1` file (see [`load_json`](Self::load_json)).
+    /// Load a `fingerprint_channel_v1` or `fingerprint_channel_v2` file.
     pub fn load(path: &Path) -> Result<Self> {
         let bytes = std::fs::read(path)?;
         let text = std::str::from_utf8(&bytes).map_err(|e| {
@@ -1277,34 +1695,50 @@ impl FingerprintChannel {
         Self::load_json(text)
     }
 
-    /// Load from JSON text: requires `format == "fingerprint_channel_v1"`,
-    /// `fingerprint == "morgan4096"`, `buckets == 8`, a threshold in
-    /// `(0, 1/8]` (so a token of bucket 1 can sit at or above it), positive
-    /// weights summing to 1 and `on` / `off` tables of `classes x 4096 x 9`
-    /// non-negative rows that each sum to 1 within `1e-3`. Anything else is
-    /// [`Error::Config`].
+    /// Load from JSON text: supports both `fingerprint_channel_v1` (`morgan4096`,
+    /// 4096 bits, 9 outcomes) and `fingerprint_channel_v2` (`multi_no_pubchem`,
+    /// custom `n_bits <= 65535`, 9 or 17 outcomes).
     pub fn load_json(text: &str) -> Result<Self> {
         let raw: serde_json::Value = serde_json::from_str(text)?;
         let bad = |what: String| Error::config(format!("FingerprintChannel::load: {what}"));
         let format = raw.get("format").and_then(|v| v.as_str()).unwrap_or("");
-        if format != FINGERPRINT_CHANNEL_FORMAT {
+        let is_v2 = format == FINGERPRINT_CHANNEL_FORMAT_V2;
+        if format != FINGERPRINT_CHANNEL_FORMAT && !is_v2 {
             return Err(bad(format!(
-                "format {format:?} is not {FINGERPRINT_CHANNEL_FORMAT:?}"
+                "format {format:?} is neither {FINGERPRINT_CHANNEL_FORMAT:?} nor {FINGERPRINT_CHANNEL_FORMAT_V2:?}"
             )));
         }
         let name = raw
             .get("fingerprint")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if name != "morgan4096" {
+        if !is_v2 && name != "morgan4096" {
             return Err(bad(format!("fingerprint {name:?} is not \"morgan4096\"")));
         }
+        if is_v2 && name.contains("pubchem") {
+            return Err(bad(format!("PubChem fingerprint {name:?} is excluded")));
+        }
+        let n_bits = if is_v2 {
+            let nb = raw.get("n_bits").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            if nb == 0 || nb > usize::from(u16::MAX) {
+                return Err(bad(format!("invalid n_bits {nb}")));
+            }
+            nb
+        } else {
+            FINGERPRINT_BITS
+        };
         let buckets = raw.get("buckets").and_then(|v| v.as_u64()).unwrap_or(0);
         if buckets as usize != FINGERPRINT_BUCKETS {
             return Err(bad(format!(
                 "buckets {buckets} is not {FINGERPRINT_BUCKETS}"
             )));
         }
+        let signed = is_v2 && raw.get("signed").and_then(|v| v.as_bool()).unwrap_or(false);
+        let outcomes = if signed {
+            FINGERPRINT_SIGNED_BUCKET_ROWS
+        } else {
+            FINGERPRINT_CHANNEL_OUTCOMES
+        };
         let threshold = raw
             .get("threshold")
             .and_then(|v| v.as_f64())
@@ -1348,22 +1782,21 @@ impl FingerprintChannel {
                     per_class.len()
                 )));
             }
-            let mut out =
-                Vec::with_capacity(classes * FINGERPRINT_BITS * FINGERPRINT_CHANNEL_OUTCOMES);
+            let mut out = Vec::with_capacity(classes * n_bits * outcomes);
             for (k, class) in per_class.iter().enumerate() {
                 let rows = class
                     .as_array()
-                    .filter(|rows| rows.len() == FINGERPRINT_BITS)
+                    .filter(|rows| rows.len() == n_bits)
                     .ok_or_else(|| {
-                        bad(format!("{field}[{k}] is not {FINGERPRINT_BITS} rows"))
+                        bad(format!("{field}[{k}] is not {n_bits} rows"))
                     })?;
                 for (bit, row) in rows.iter().enumerate() {
                     let row = row
                         .as_array()
-                        .filter(|row| row.len() == FINGERPRINT_CHANNEL_OUTCOMES)
+                        .filter(|row| row.len() == outcomes)
                         .ok_or_else(|| {
                             bad(format!(
-                                "{field}[{k}][{bit}] is not {FINGERPRINT_CHANNEL_OUTCOMES} outcomes"
+                                "{field}[{k}][{bit}] is not {outcomes} outcomes"
                             ))
                         })?;
                     let mut sum = 0.0f64;
@@ -1381,11 +1814,10 @@ impl FingerprintChannel {
                     if (sum - 1.0).abs() > 1e-3 {
                         return Err(bad(format!("{field}[{k}][{bit}] sums to {sum}")));
                     }
-                    // Normalised cumulative row: the last entry is exactly 1.
                     for value in &mut out[start..] {
                         *value = (f64::from(*value) / sum) as f32;
                     }
-                    out[start + FINGERPRINT_CHANNEL_OUTCOMES - 1] = 1.0;
+                    out[start + outcomes - 1] = 1.0;
                 }
             }
             Ok(out)
@@ -1394,6 +1826,8 @@ impl FingerprintChannel {
         let on = table("on")?;
         Ok(Self {
             classes,
+            n_bits,
+            outcomes,
             threshold,
             weights: weights.iter().map(|w| w / total).collect(),
             off,
@@ -1402,12 +1836,9 @@ impl FingerprintChannel {
     }
 
     /// `P(outcome | truth, bit, class)`: outcome 0 is "no token", `1..=8`
-    /// the bucket. Out-of-range arguments give 0.
+    /// positive bucket (and `9..=16` negative bucket when signed). Out-of-range arguments give 0.
     pub fn probability(&self, class: usize, bit: usize, on: bool, outcome: usize) -> f32 {
-        if class >= self.classes
-            || bit >= FINGERPRINT_BITS
-            || outcome >= FINGERPRINT_CHANNEL_OUTCOMES
-        {
+        if class >= self.classes || bit >= self.n_bits || outcome >= self.outcomes {
             return 0.0;
         }
         let row = self.row(class, bit, on);
@@ -1420,18 +1851,15 @@ impl FingerprintChannel {
 
     fn row(&self, class: usize, bit: usize, on: bool) -> &[f32] {
         let table = if on { &self.on } else { &self.off };
-        let start = (class * FINGERPRINT_BITS + bit) * FINGERPRINT_CHANNEL_OUTCOMES;
-        &table[start..start + FINGERPRINT_CHANNEL_OUTCOMES]
+        let start = (class * self.n_bits + bit) * self.outcomes;
+        &table[start..start + self.outcomes]
     }
 
-    /// Expected tokens and expected true tokens of one sample from
-    /// `true_bits`, averaged over the classes: the channel's own precision
-    /// (`true / tokens`) and recall (`true / true_bits.len()`) for that
-    /// molecule, for reporting.
+    /// Expected tokens and expected true tokens of one sample from `true_bits`.
     pub fn expected_tokens(&self, true_bits: &[u16]) -> (f64, f64) {
-        let mut is_on = vec![false; FINGERPRINT_BITS];
+        let mut is_on = vec![false; self.n_bits];
         for &bit in true_bits {
-            if usize::from(bit) < FINGERPRINT_BITS {
+            if usize::from(bit) < self.n_bits {
                 is_on[usize::from(bit)] = true;
             }
         }
@@ -1449,11 +1877,6 @@ impl FingerprintChannel {
     }
 
     /// Sample one predicted-looking fingerprint from `true_bits`.
-    ///
-    /// One class for the molecule, then one outcome per bit of the
-    /// fingerprint (all 4096, on and off). Deterministic in (`seed`, `key`,
-    /// `draw`) through [`mix_fp_seed`]. Out-of-range true bits are
-    /// [`Error::Config`].
     pub fn sample(
         &self,
         true_bits: &[u16],
@@ -1461,11 +1884,13 @@ impl FingerprintChannel {
         key: &str,
         draw: u64,
     ) -> Result<SparseFingerprint> {
-        let mut is_on = vec![false; FINGERPRINT_BITS];
+        let signed = self.outcomes == FINGERPRINT_SIGNED_BUCKET_ROWS;
+        let mut is_on = vec![false; self.n_bits];
         for &bit in true_bits {
-            if usize::from(bit) >= FINGERPRINT_BITS {
+            if usize::from(bit) >= self.n_bits {
                 return Err(Error::config(format!(
-                    "FingerprintChannel::sample: true bit {bit} is past {FINGERPRINT_BITS}"
+                    "FingerprintChannel::sample: true bit {bit} is past {}",
+                    self.n_bits
                 )));
             }
             is_on[usize::from(bit)] = true;
@@ -1491,23 +1916,33 @@ impl FingerprintChannel {
             if roll < row[0] {
                 continue;
             }
-            let bucket = row
+            let outcome = row
                 .iter()
                 .position(|&cumulative| roll < cumulative)
-                .unwrap_or(FINGERPRINT_BUCKETS)
+                .unwrap_or(self.outcomes - 1)
                 .max(1);
-            // Uniform inside the bucket `((b-1)/8, b/8]`, at or above the
-            // token threshold (bucket 1 starts at the threshold).
-            let lo = (((bucket - 1) as f64) * width).max(floor);
-            let hi = bucket as f64 * width;
-            let mut prob = (hi - unit() * (hi - lo)) as f32;
-            if SparseFingerprint::bucket(prob) != bucket as u32 || prob < self.threshold {
-                prob = hi as f32;
+            if outcome <= FINGERPRINT_BUCKETS {
+                let bucket = outcome;
+                let lo = (((bucket - 1) as f64) * width).max(floor);
+                let hi = bucket as f64 * width;
+                let mut prob = (hi - unit() * (hi - lo)) as f32;
+                if SparseFingerprint::bucket(prob) != bucket as u32 || prob < self.threshold {
+                    prob = hi as f32;
+                }
+                entries.push((bit as u16, prob));
+            } else {
+                let neg_bucket = outcome - FINGERPRINT_BUCKETS;
+                let lo = (((neg_bucket - 1) as f64) * width).max(floor);
+                let hi = neg_bucket as f64 * width;
+                let mut mag = (hi - unit() * (hi - lo)) as f32;
+                if SparseFingerprint::bucket(mag) != neg_bucket as u32 || mag < self.threshold {
+                    mag = hi as f32;
+                }
+                entries.push((bit as u16, -mag));
             }
-            entries.push((bit as u16, prob));
         }
         let out = SparseFingerprint { entries };
-        out.validate()?;
+        out.validate_with(self.n_bits, signed)?;
         Ok(out)
     }
 }

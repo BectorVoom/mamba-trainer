@@ -1,10 +1,9 @@
-import MotifDecoder.Basic
+import MotifDecoder.Lookahead
 /-!
-`motifcheck <vocab-file> <sequences-file> [<budgets-file>]`
+`motifcheck [--hybrid] [--lookahead] <vocab-file> <sequences-file> [<budgets-file>]`
 
-Runs `MotifDecoder.check` (that is, `allowed`/`apply`, the definitions the
-theorems are about) on every sequence.  This file only reads and prints; it
-imports nothing but the definitions (`MotifDecoder/Basic.lean`).
+Runs `MotifDecoder.check` (or `MotifDecoder.checkH` when `--hybrid` or
+`--lookahead` is given) on every sequence.
 -/
 open MotifDecoder
 
@@ -30,6 +29,15 @@ def parseToken (w : String) : Option Token :=
   | 'M' :: ds => (natOfDigits ds).map .motif
   | 'A' :: ds => (natOfDigits ds).map .atom
   | 'B' :: ds => (natOfDigits ds).map .bond
+  | _ => none
+
+def parseHToken (hybrid : Bool) (w : String) : Option HToken :=
+  match w.toList with
+  | ['E'] => some .end_
+  | 'M' :: ds => (natOfDigits ds).map .motif
+  | 'A' :: ds => (natOfDigits ds).map .atom
+  | 'B' :: ds => (natOfDigits ds).map .bond
+  | 'C' :: ds => if hybrid then (natOfDigits ds).map .close else none
   | _ => none
 
 def triples : List Nat → List Bond
@@ -82,6 +90,10 @@ def fmtState (s : State) : String :=
   s!"OK {s.elements.length} {s.bonds.length} | {fmtNats s.elements} | {fmtNats s.free} | " ++
     fmtNats (s.bonds.flatMap (fun b => [b.1, b.2.1, b.2.2]))
 
+def fmtHState (s : HState) : String :=
+  s!"OK {s.elements.length} {s.bonds.length} | {fmtNats s.elements} | {fmtNats s.free} | " ++
+    fmtNats (s.bonds.flatMap (fun b => [b.1, b.2.1, b.2.2]))
+
 /-- Longest prefix of well-formed tokens, and whether the whole line was well-formed. -/
 def parseTokens : List String → List Token × Bool
   | [] => ([], true)
@@ -90,6 +102,13 @@ def parseTokens : List String → List Token × Bool
     | none => ([], false)
     | some t => let (ts, ok) := parseTokens ws; (t :: ts, ok)
 
+def parseHTokens (hybrid : Bool) : List String → List HToken × Bool
+  | [] => ([], true)
+  | w :: ws =>
+    match parseHToken hybrid w with
+    | none => ([], false)
+    | some t => let (ts, ok) := parseHTokens hybrid ws; (t :: ts, ok)
+
 /-- One output line.  A word that is not a token counts as a rejected token. -/
 def checkLine (V : Vocab) (B : Option Budget) (line : String) : String :=
   let (ts, wellFormed) := parseTokens (words line)
@@ -97,14 +116,28 @@ def checkLine (V : Vocab) (B : Option Budget) (line : String) : String :=
   | .ok s => if wellFormed then fmtState s else s!"ERR {ts.length}"
   | .error i => s!"ERR {i}"
 
+def checkLineH (V : Vocab) (L : LookaheadBounds) (hybrid lookahead : Bool)
+    (B : Option Budget) (line : String) : String :=
+  let (ts, wellFormed) := parseHTokens hybrid (words line)
+  match checkH V #[] L hybrid lookahead B ts with
+  | .ok s => if wellFormed then fmtHState s else s!"ERR {ts.length}"
+  | .error i => s!"ERR {i}"
+
 def main (args : List String) : IO UInt32 := do
   let err ← IO.getStderr
+  let mut hybrid := false
+  let mut lookahead := false
+  let mut posArgs : List String := []
+  for arg in args do
+    if arg == "--hybrid" then hybrid := true
+    else if arg == "--lookahead" then lookahead := true
+    else posArgs := posArgs ++ [arg]
   let (vocabPath, seqPath, budgetPath?) ←
-    match args with
+    match posArgs with
     | [v, s] => pure (v, s, none)
     | [v, s, b] => pure (v, s, some b)
     | _ =>
-      err.putStrLn "usage: motifcheck <vocab-file> <sequences-file> [<budgets-file>]"
+      err.putStrLn "usage: motifcheck [--hybrid] [--lookahead] <vocab-file> <sequences-file> [<budgets-file>]"
       return 2
   let V ←
     match parseVocab (← IO.FS.lines vocabPath).toList with
@@ -122,6 +155,11 @@ def main (args : List String) : IO UInt32 := do
     if budgets.size ≠ seqs.size then
       err.putStrLn s!"{bp}: {budgets.size} budgets for {seqs.size} sequences"; return 1
   let out ← IO.getStdout
-  for h : i in [0:seqs.size] do
-    out.putStrLn (checkLine V (budgets.getD i none) seqs[i])
+  if hybrid || lookahead then
+    let L := computeBounds V
+    for h : i in [0:seqs.size] do
+      out.putStrLn (checkLineH V L hybrid lookahead (budgets.getD i none) seqs[i])
+  else
+    for h : i in [0:seqs.size] do
+      out.putStrLn (checkLine V (budgets.getD i none) seqs[i])
   return 0
