@@ -1,778 +1,498 @@
-use crate::shared::FmtLeft;
+use cubecl_core::{
+    self as cubecl, define_scalar, define_size,
+    frontend::polyfills::{expand_dp4a_polyfill, powi_int},
+    ir::{
+        dialect::{
+            bitwise::*,
+            cmp::*,
+            general::{BoolAndOp, BoolOrOp},
+            math::*,
+            memory::{self, IndexOp},
+        },
+        interfaces::TypedExt,
+        prelude::*,
+        types::{ArrayType, PointerType},
+    },
+    prelude::*,
+};
+use itertools::Itertools;
 
-use super::{Component, Dialect, Elem, Item, Variable};
-use std::{
-    fmt::{Display, Formatter},
-    marker::PhantomData,
+use crate::{
+    cuda::packed_ops::packable,
+    shared::{
+        CppValue,
+        convert::{no_half, no_msl_bfloat, promotes_int},
+        lowering::LowerOp,
+        shared_op, shared_op_with_out,
+        ty::TypedExtCPP,
+        unroll::unrolling,
+    },
+    target::{CtxTarget, Hip, Target},
 };
 
-pub trait Binary<D: Dialect> {
-    fn format(
-        f: &mut Formatter<'_>,
-        lhs: &Variable<D>,
-        rhs: &Variable<D>,
-        out: &Variable<D>,
-    ) -> std::fmt::Result {
-        let out_item = out.item();
-        if out.item().vectorization == 1 {
-            let out = out.fmt_left();
-            write!(f, "{out} = ")?;
-            Self::format_scalar(f, *lhs, *rhs, out_item)?;
-            f.write_str(";\n")
-        } else {
-            Self::unroll_vec(f, lhs, rhs, out)
-        }
+#[op_interface_impl]
+impl LowerOp for Dp4aOp {
+    fn should_lower(&self, ctx: &Context) -> bool {
+        ctx.target() != Target::Cuda
     }
 
-    fn format_scalar<Lhs, Rhs>(
-        f: &mut Formatter<'_>,
-        lhs: Lhs,
-        rhs: Rhs,
-        item: Item<D>,
-    ) -> std::fmt::Result
-    where
-        Lhs: Component<D>,
-        Rhs: Component<D>;
-
-    fn unroll_vec(
-        f: &mut Formatter<'_>,
-        lhs: &Variable<D>,
-        rhs: &Variable<D>,
-        out: &Variable<D>,
-    ) -> core::fmt::Result {
-        let optimized = Variable::optimized_args([*lhs, *rhs, *out]);
-        let [lhs, rhs, out_optimized] = optimized.args;
-
-        let item_out_original = out.item();
-        let item_out_optimized = out_optimized.item();
-
-        let index = match optimized.optimization_factor {
-            Some(factor) => item_out_original.vectorization / factor,
-            None => item_out_optimized.vectorization,
-        };
-
-        let mut write_op =
-            |lhs: &Variable<D>, rhs: &Variable<D>, out: &Variable<D>, item_out: Item<D>| {
-                let out = out.fmt_left();
-                writeln!(f, "{out} = {item_out}{{")?;
-                for i in 0..index {
-                    let lhsi = lhs.index(i);
-                    let rhsi = rhs.index(i);
-
-                    Self::format_scalar(f, lhsi, rhsi, item_out)?;
-                    f.write_str(", ")?;
-                }
-
-                f.write_str("};\n")
-            };
-
-        if item_out_original == item_out_optimized {
-            write_op(&lhs, &rhs, out, item_out_optimized)
-        } else {
-            let out_tmp = Variable::tmp(item_out_optimized);
-            write_op(&lhs, &rhs, &out_tmp, item_out_optimized)?;
-            let addr_space = D::address_space_for_variable(out);
-            let out = out.fmt_left();
-
-            writeln!(
-                f,
-                "{out} = reinterpret_cast<{addr_space}{item_out_original}&>({out_tmp});\n"
-            )?;
-
-            Ok(())
-        }
+    fn lower(&self, scope: &Scope) -> Vec<Value> {
+        let ctx = scope.ctx();
+        vec![expand_dp4a_polyfill(
+            scope,
+            self.a(ctx),
+            self.b(ctx),
+            self.c(ctx),
+        )]
     }
 }
 
 macro_rules! operator {
     ($name:ident, $op:expr) => {
-        pub struct $name;
+        shared_op_with_out!($name, |op, ctx| {
+            let lhs = op.lhs(ctx).name(ctx);
+            let rhs = op.rhs(ctx).name(ctx);
+            format!("{lhs} {} {rhs}", $op)
+        });
+        unrolling!($name);
+        promotes_int!($name);
+    };
+}
 
-        impl<D: Dialect> Binary<D> for $name {
-            fn format_scalar<Lhs: Display, Rhs: Display>(
-                f: &mut std::fmt::Formatter<'_>,
-                lhs: Lhs,
-                rhs: Rhs,
-                out_item: Item<D>,
-            ) -> std::fmt::Result {
-                let out_elem = out_item.elem();
-                match out_elem {
-                    // prevent auto-promotion rules to kick-in in order to stay in the same type
-                    // this is because of fusion and vectorization that can do elemwise operations on vectorized type,
-                    // the resulting elements need to be of the same type.
-                    Elem::<D>::I16 | Elem::<D>::U16 | Elem::<D>::I8 | Elem::<D>::U8 => {
-                        write!(f, "{out_elem}({lhs} {} {rhs})", $op)
-                    }
-                    _ => write!(f, "{lhs} {} {rhs}", $op),
+operator!(IAddOp, "+");
+operator!(FAddOp, "+");
+operator!(ISubOp, "-");
+operator!(FSubOp, "-");
+operator!(SDivOp, "/");
+operator!(UDivOp, "/");
+operator!(FDivOp, "/");
+operator!(IMulOp, "*");
+operator!(FMulOp, "*");
+operator!(IEqualOp, "==");
+operator!(FEqualOp, "==");
+operator!(INotEqualOp, "!=");
+operator!(FNotEqualOp, "!=");
+operator!(SLessThanOp, "<");
+operator!(ULessThanOp, "<");
+operator!(FLessThanOp, "<");
+operator!(SLessThanOrEqualOp, "<=");
+operator!(ULessThanOrEqualOp, "<=");
+operator!(FLessThanOrEqualOp, "<=");
+operator!(SGreaterThanOp, ">");
+operator!(UGreaterThanOp, ">");
+operator!(FGreaterThanOp, ">");
+operator!(SGreaterThanOrEqualOp, ">=");
+operator!(UGreaterThanOrEqualOp, ">=");
+operator!(FGreaterThanOrEqualOp, ">=");
+operator!(ShiftLeftOp, "<<");
+operator!(ShiftRightOp, ">>");
+operator!(BitwiseOrOp, "|");
+operator!(BitwiseAndOp, "&");
+operator!(BitwiseXorOp, "^");
+operator!(BoolOrOp, "||");
+operator!(BoolAndOp, "&&");
+
+shared_op_with_out!(SRemOp, |op, ctx| {
+    let lhs = op.lhs(ctx).name(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    format!("{lhs} % {rhs}")
+});
+unrolling!(SRemOp);
+promotes_int!(SRemOp);
+
+shared_op_with_out!(URemOp, |op, ctx| {
+    let lhs = op.lhs(ctx).name(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    format!("{lhs} % {rhs}")
+});
+unrolling!(URemOp);
+promotes_int!(URemOp);
+
+shared_op_with_out!(FRemOp, |op, ctx| {
+    let lhs = op.lhs(ctx).name(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    format!("fmod({lhs}, {rhs})")
+});
+unrolling!(FRemOp);
+no_half!(FRemOp);
+
+#[op_interface_impl]
+impl LowerOp for SModFloorOp {
+    fn lower(&self, scope: &Scope) -> Vec<Value> {
+        let ctx = scope.ctx();
+        vec![cubecl_core::frontend::polyfills::expand_signed_mod_floor(
+            scope,
+            self.lhs(ctx),
+            self.rhs(ctx),
+        )]
+    }
+}
+
+shared_op_with_out!(FModFloorOp, |op, ctx| {
+    let lhs = op.lhs(ctx).name(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    let prefix = ctx.target().ty_prefix(ctx, op.get_result(ctx));
+    let floor = format!("{prefix}floor");
+    format!("{lhs} - {rhs} * {floor}({lhs} / {rhs})")
+});
+unrolling!(FModFloorOp);
+no_msl_bfloat!(FModFloorOp);
+packable!(FModFloorOp);
+
+// pub struct FastDiv;
+
+// impl<D: Dialect> Binary<D> for FastDiv {
+//     fn format_scalar<Lhs: Display, Rhs: Display>(
+//         f: &mut std::fmt::Formatter<'_>,
+//         lhs: Lhs,
+//         rhs: Rhs,
+//         _out_item: Item<D>,
+//     ) -> std::fmt::Result {
+//         // f32 only
+//         write!(f, "__fdividef({lhs}, {rhs})")
+//     }
+// }
+
+shared_op_with_out!(SMulHiOp, |op, ctx| {
+    let lhs = op.lhs(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    match lhs.size(ctx) {
+        4 => format!("__mulhi({}, {rhs})", lhs.name(ctx)),
+        8 => format!("__mul64hi({}, {rhs})", lhs.name(ctx)),
+        _ => unreachable!("HiMul only supports 32 and 64 bit ints"),
+    }
+});
+unrolling!(SMulHiOp);
+
+shared_op_with_out!(UMulHiOp, |op, ctx| {
+    let lhs = op.lhs(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    match lhs.size(ctx) {
+        4 => format!("__umulhi({}, {rhs})", lhs.name(ctx)),
+        8 => format!("__umul64hi({}, {rhs})", lhs.name(ctx)),
+        _ => unreachable!("HiMul only supports 32 and 64 bit ints"),
+    }
+});
+unrolling!(UMulHiOp);
+
+macro_rules! lower_binop {
+    ($ty: ty, $name: ident, $pred: expr) => {
+        $crate::shared::binary::lower_target_binop!($ty, $name, $crate::target::Shared, $pred);
+    };
+    ($ty: ty, $name: ident) => {
+        $crate::shared::binary::lower_binop!($ty, $name, |_, _| true);
+    };
+}
+pub(crate) use lower_binop;
+
+macro_rules! lower_target_binop {
+    ($ty: ty, $name: ident, $target: ty, $pred: expr) => {
+        #[op_interface_impl]
+        impl $crate::shared::lowering::LowerOp<$target> for $ty {
+            fn should_lower(&self, ctx: &Context) -> bool {
+                $crate::shared::closure_inference_hack::<$ty, bool>(self, ctx, $pred)
+            }
+
+            fn lower(&self, scope: &Scope) -> Vec<Value> {
+                use cubecl_core::ir::dialect::OperationPtrExt;
+                define_scalar!(T);
+                define_size!(S);
+                let lhs = self.get_operation().operand(scope.ctx(), 0);
+                let rhs = self.get_operation().operand(scope.ctx(), 1);
+                scope.register_value_type::<T, S>(rhs);
+                vec![$name::expand::<T, S>(scope, lhs.into(), rhs.into()).read_value(scope)]
+            }
+        }
+    };
+    ($ty: ty, $name: ident, $target: ty) => {
+        lower_target_binop!($ty, $name, $target, |_, _| true);
+    };
+}
+pub(crate) use lower_target_binop;
+
+#[cube]
+fn min_bf16<T: Numeric, N: Size>(lhs: Vector<T, N>, rhs: Vector<T, N>) -> Vector<T, N> {
+    let lhs = Vector::<f32, N>::cast_from(lhs);
+    let rhs = Vector::<f32, N>::cast_from(rhs);
+    Vector::cast_from(lhs.min(rhs))
+}
+
+#[cube]
+fn max_bf16<T: Numeric, N: Size>(lhs: Vector<T, N>, rhs: Vector<T, N>) -> Vector<T, N> {
+    let lhs = Vector::<f32, N>::cast_from(lhs);
+    let rhs = Vector::<f32, N>::cast_from(rhs);
+    Vector::cast_from(lhs.max(rhs))
+}
+
+lower_target_binop!(FMinOp, min_bf16, Hip, |op, ctx| {
+    op.lhs(ctx).is_bfloat16(ctx)
+});
+lower_target_binop!(FMaxOp, max_bf16, Hip, |op, ctx| {
+    op.lhs(ctx).is_bfloat16(ctx)
+});
+
+shared_op_with_out!(SMinOp, |op, ctx| {
+    let lhs = op.lhs(ctx).name(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    format!("min({lhs}, {rhs})")
+});
+unrolling!(SMinOp);
+promotes_int!(SMinOp);
+
+shared_op_with_out!(UMinOp, |op, ctx| {
+    let lhs = op.lhs(ctx).name(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    format!("min({lhs}, {rhs})")
+});
+unrolling!(UMinOp);
+promotes_int!(UMinOp);
+
+shared_op_with_out!(FMinOp, |op, ctx| {
+    let lhs = op.lhs(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    if lhs.is_half(ctx) {
+        format!("__hmin({}, {rhs})", lhs.name(ctx))
+    } else if lhs.is_half2(ctx) {
+        format!("__hmin2({}, {rhs})", lhs.name(ctx))
+    } else {
+        format!("min({}, {rhs})", lhs.name(ctx))
+    }
+});
+unrolling!(FMinOp);
+packable!(FMinOp);
+
+shared_op_with_out!(SMaxOp, |op, ctx| {
+    let lhs = op.lhs(ctx).name(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    format!("max({lhs}, {rhs})")
+});
+unrolling!(SMaxOp);
+promotes_int!(SMaxOp);
+
+shared_op_with_out!(UMaxOp, |op, ctx| {
+    let lhs = op.lhs(ctx).name(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    format!("max({lhs}, {rhs})")
+});
+unrolling!(UMaxOp);
+promotes_int!(UMaxOp);
+
+shared_op_with_out!(FMaxOp, |op, ctx| {
+    let lhs = op.lhs(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    if lhs.is_half(ctx) {
+        format!("__hmax({}, {rhs})", lhs.name(ctx))
+    } else if lhs.is_half2(ctx) {
+        format!("__hmax2({}, {rhs})", lhs.name(ctx))
+    } else {
+        format!("max({}, {rhs})", lhs.name(ctx))
+    }
+});
+unrolling!(FMaxOp);
+packable!(FMaxOp);
+
+shared_op_with_out!(SClampOp, |op, ctx| {
+    let input = op.input(ctx).name(ctx);
+    let min = op.min(ctx).name(ctx);
+    let max = op.max(ctx).name(ctx);
+    format!("max(min({input}, {max}), {min})")
+});
+unrolling!(SClampOp);
+promotes_int!(SClampOp);
+
+shared_op_with_out!(UClampOp, |op, ctx| {
+    let input = op.input(ctx).name(ctx);
+    let min = op.min(ctx).name(ctx);
+    let max = op.max(ctx).name(ctx);
+    format!("max(min({input}, {max}), {min})")
+});
+unrolling!(UClampOp);
+promotes_int!(UClampOp);
+
+shared_op_with_out!(FClampOp, |op, ctx| {
+    let input = op.input(ctx);
+    let min = op.min(ctx).name(ctx);
+    let max = op.max(ctx).name(ctx);
+    if input.is_half(ctx) {
+        format!("__hmax(__hmin({}, {max}), {min})", input.name(ctx))
+    } else if input.is_half2(ctx) {
+        format!("__hmax2(__hmin2({}, {max}), {min})", input.name(ctx))
+    } else {
+        format!("max(min({}, {max}), {min})", input.name(ctx))
+    }
+});
+unrolling!(FClampOp);
+packable!(FClampOp);
+
+// CUDA/HIP half intrinsics propagate NaNs and permit native packed lowering.
+macro_rules! nan_extreme {
+    ($op:ident, $name:literal, $fallback:ident) => {
+        shared_op_with_out!($op, |op, ctx| {
+            let lhs = op.lhs(ctx);
+            let rhs = op.rhs(ctx).name(ctx);
+            let name = $name;
+            if lhs.is_half(ctx) {
+                format!("__h{name}_nan({}, {rhs})", lhs.name(ctx))
+            } else if lhs.is_half2(ctx) {
+                format!("__h{name}2_nan({}, {rhs})", lhs.name(ctx))
+            } else {
+                let lhs = lhs.name(ctx);
+                // PTX NaN-propagating f32 min/max require SM 80.
+                format!(
+                    r#"[&] {{
+#if __CUDA_ARCH__ >= 800
+    float result;
+    asm("{name}.NaN.f32 %0, %1, %2;" : "=f"(result) : "f"({lhs}), "f"({rhs}));
+    return result;
+#else
+    return isnan({lhs}) ? {lhs} : (isnan({rhs}) ? {rhs} : f{name}f({lhs}, {rhs}));
+#endif
+}}()"#
+                )
+            }
+        });
+        unrolling!($op);
+        packable!($op);
+
+        #[op_interface_impl]
+        impl LowerOp for $op {
+            fn should_lower(&self, ctx: &Context) -> bool {
+                let ty = self.lhs(ctx).scalar_ty(ctx);
+                match ctx.target() {
+                    Target::Cuda => !(ty.is_half(ctx) || ty.is_float32(ctx)),
+                    Target::Hip => !ty.is_float16(ctx),
+                    Target::Metal => true,
                 }
+            }
+
+            fn lower(&self, scope: &Scope) -> Vec<Value> {
+                let ctx = scope.ctx();
+                vec![cubecl_core::frontend::polyfills::$fallback(
+                    scope,
+                    self.lhs(ctx),
+                    self.rhs(ctx),
+                )]
             }
         }
     };
 }
+nan_extreme!(FMinNanOp, "min", expand_min_nan);
+nan_extreme!(FMaxNanOp, "max", expand_max_nan);
 
-operator!(Add, "+");
-operator!(Sub, "-");
-operator!(Div, "/");
-operator!(Mul, "*");
-operator!(Modulo, "%");
-operator!(Equal, "==");
-operator!(NotEqual, "!=");
-operator!(Lower, "<");
-operator!(LowerEqual, "<=");
-operator!(Greater, ">");
-operator!(GreaterEqual, ">=");
-operator!(ShiftLeft, "<<");
-operator!(ShiftRight, ">>");
-operator!(BitwiseOr, "|");
-operator!(BitwiseAnd, "&");
-operator!(BitwiseXor, "^");
-operator!(Or, "||");
-operator!(And, "&&");
+#[op_interface_impl]
+impl LowerOp for FClampNanOp {
+    fn should_lower(&self, _ctx: &Context) -> bool {
+        true
+    }
 
-pub struct FastDiv;
-
-impl<D: Dialect> Binary<D> for FastDiv {
-    fn format_scalar<Lhs: Display, Rhs: Display>(
-        f: &mut std::fmt::Formatter<'_>,
-        lhs: Lhs,
-        rhs: Rhs,
-        _out_item: Item<D>,
-    ) -> std::fmt::Result {
-        // f32 only
-        write!(f, "__fdividef({lhs}, {rhs})")
+    fn lower(&self, scope: &Scope) -> Vec<Value> {
+        let ctx = scope.ctx();
+        vec![cubecl_core::frontend::polyfills::expand_clamp_nan(
+            scope,
+            self.input(ctx),
+            self.min(ctx),
+            self.max(ctx),
+        )]
     }
 }
 
-pub struct HiMul;
+shared_op_with_out!(PowfOp, |op, ctx| {
+    format!("pow({}, {})", op.lhs(ctx).name(ctx), op.rhs(ctx).name(ctx))
+});
+unrolling!(PowfOp);
+no_half!(PowfOp);
 
-impl<D: Dialect> Binary<D> for HiMul {
-    // Powf doesn't support half and no half equivalent exists
-    fn format_scalar<Lhs: Display, Rhs: Display>(
-        f: &mut std::fmt::Formatter<'_>,
-        lhs: Lhs,
-        rhs: Rhs,
-        out: Item<D>,
-    ) -> std::fmt::Result {
-        let out_elem = out.elem;
-        match out_elem {
-            Elem::I32 => write!(f, "__mulhi({lhs}, {rhs})"),
-            Elem::U32 => write!(f, "__umulhi({lhs}, {rhs})"),
-            Elem::I64 => write!(f, "__mul64hi({lhs}, {rhs})"),
-            Elem::U64 => write!(f, "__umul64hi({lhs}, {rhs})"),
-            _ => writeln!(f, "#error HiMul only supports 32 and 64 bit ints"),
-        }
+#[op_interface_impl]
+impl LowerOp for PowiOp {
+    fn should_lower(&self, ctx: &Context) -> bool {
+        let ty = self.get_result(ctx).scalar_ty(ctx);
+        ty.is_int(ctx) || ty.is_index(ctx)
     }
 
-    // Powf doesn't support half and no half equivalent exists
-    fn unroll_vec(
-        f: &mut Formatter<'_>,
-        lhs: &Variable<D>,
-        rhs: &Variable<D>,
-        out: &Variable<D>,
-    ) -> core::fmt::Result {
-        let item_out = out.item();
-        let index = out.item().vectorization;
+    fn lower(&self, scope: &Scope) -> Vec<Value> {
+        use cubecl_core::ir::dialect::OperationPtrExt;
 
-        let out = out.fmt_left();
-        writeln!(f, "{out} = {item_out}{{")?;
-        for i in 0..index {
-            let lhsi = lhs.index(i);
-            let rhsi = rhs.index(i);
-
-            Self::format_scalar(f, lhsi, rhsi, item_out)?;
-            f.write_str(", ")?;
-        }
-
-        f.write_str("};\n")
+        define_scalar!(T);
+        define_size!(S);
+        let lhs = self.get_operation().operand(scope.ctx(), 0);
+        let rhs = self.get_operation().operand(scope.ctx(), 1);
+        scope.register_value_type::<T, S>(lhs);
+        vec![powi_int::expand::<T, S>(scope, lhs.into(), rhs.into()).read_value(scope)]
     }
 }
 
-pub struct SaturatingAdd;
+shared_op_with_out!(PowiOp, |op, ctx| {
+    let lhs = op.lhs(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    format!("pow({}, {rhs})", lhs.name(ctx))
+});
+unrolling!(PowiOp);
+no_half!(PowiOp);
 
-impl<D: Dialect> Binary<D> for SaturatingAdd {
-    fn format_scalar<Lhs: Display, Rhs: Display>(
-        f: &mut std::fmt::Formatter<'_>,
-        lhs: Lhs,
-        rhs: Rhs,
-        out: Item<D>,
-    ) -> std::fmt::Result {
-        D::compile_saturating_add(f, lhs, rhs, out)
+// pub struct FastPowf;
+
+// impl<D: Dialect> Binary<D> for FastPowf {
+//     // Only executed for f32
+//     fn format_scalar<Lhs: Display, Rhs: Display>(
+//         f: &mut std::fmt::Formatter<'_>,
+//         lhs: Lhs,
+//         rhs: Rhs,
+//         _item: Item<D>,
+//     ) -> std::fmt::Result {
+//         write!(f, "__powf({lhs}, {rhs})")
+//     }
+// }
+
+shared_op_with_out!(ArcTan2Op, |op, ctx| {
+    let lhs = op.lhs(ctx).name(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    format!("atan2({lhs}, {rhs})")
+});
+unrolling!(ArcTan2Op);
+no_half!(ArcTan2Op);
+
+shared_op_with_out!(HypotOp, |op, ctx| {
+    let lhs = op.lhs(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    format!("hypot({}, {rhs})", lhs.name(ctx))
+});
+unrolling!(HypotOp);
+no_half!(HypotOp);
+
+shared_op_with_out!(RhypotOp, |op, ctx| {
+    let lhs = op.lhs(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    if lhs.is_float32(ctx) {
+        format!("rhypotf({}, {rhs})", lhs.name(ctx))
+    } else {
+        format!("rhypot({}, {rhs})", lhs.name(ctx))
     }
-}
+});
+unrolling!(RhypotOp);
+no_half!(RhypotOp);
 
-pub struct SaturatingSub;
+shared_op_with_out!(IndexOp, |op, ctx| {
+    format!("&{}", fmt_index(ctx, op.base(ctx), op.index(ctx)))
+});
 
-impl<D: Dialect> Binary<D> for SaturatingSub {
-    fn format_scalar<Lhs: Display, Rhs: Display>(
-        f: &mut std::fmt::Formatter<'_>,
-        lhs: Lhs,
-        rhs: Rhs,
-        out: Item<D>,
-    ) -> std::fmt::Result {
-        D::compile_saturating_sub(f, lhs, rhs, out)
-    }
-}
-
-pub struct Powf;
-
-impl<D: Dialect> Binary<D> for Powf {
-    // Powf doesn't support half and no half equivalent exists
-    fn format_scalar<Lhs: Display, Rhs: Display>(
-        f: &mut std::fmt::Formatter<'_>,
-        lhs: Lhs,
-        rhs: Rhs,
-        item: Item<D>,
-    ) -> std::fmt::Result {
-        let elem = item.elem;
-        let lhs = lhs.to_string();
-        let rhs = rhs.to_string();
-        match elem {
-            Elem::F16 | Elem::F16x2 | Elem::BF16 | Elem::BF16x2 => {
-                let lhs = format!("float({lhs})");
-                let rhs = format!("float({rhs})");
-                write!(f, "{elem}(")?;
-                D::compile_instruction_powf(f, &lhs, &rhs, Elem::F32)?;
-                write!(f, ")")
-            }
-            _ => D::compile_instruction_powf(f, &lhs, &rhs, elem),
-        }
-    }
-
-    // Powf doesn't support half and no half equivalent exists
-    fn unroll_vec(
-        f: &mut Formatter<'_>,
-        lhs: &Variable<D>,
-        rhs: &Variable<D>,
-        out: &Variable<D>,
-    ) -> core::fmt::Result {
-        let item_out = out.item();
-        let index = out.item().vectorization;
-
-        let out = out.fmt_left();
-        writeln!(f, "{out} = {item_out}{{")?;
-        for i in 0..index {
-            let lhsi = lhs.index(i);
-            let rhsi = rhs.index(i);
-
-            Self::format_scalar(f, lhsi, rhsi, item_out)?;
-            f.write_str(", ")?;
-        }
-
-        f.write_str("};\n")
-    }
-}
-
-pub struct FastPowf;
-
-impl<D: Dialect> Binary<D> for FastPowf {
-    // Only executed for f32
-    fn format_scalar<Lhs: Display, Rhs: Display>(
-        f: &mut std::fmt::Formatter<'_>,
-        lhs: Lhs,
-        rhs: Rhs,
-        _item: Item<D>,
-    ) -> std::fmt::Result {
-        write!(f, "__powf({lhs}, {rhs})")
-    }
-}
-
-pub struct Powi;
-
-impl<D: Dialect> Binary<D> for Powi {
-    // Powi doesn't support half and no half equivalent exists
-    fn format_scalar<Lhs: Display, Rhs: Display>(
-        f: &mut std::fmt::Formatter<'_>,
-        lhs: Lhs,
-        rhs: Rhs,
-        item: Item<D>,
-    ) -> std::fmt::Result {
-        let elem = item.elem;
-        let lhs = lhs.to_string();
-        let rhs = rhs.to_string();
-        match elem {
-            Elem::F16 | Elem::F16x2 | Elem::BF16 | Elem::BF16x2 => {
-                let lhs = format!("float({lhs})");
-
-                write!(f, "{elem}(")?;
-                D::compile_instruction_powf(f, &lhs, &rhs, Elem::F32)?;
-                write!(f, ")")
-            }
-            Elem::F64 => {
-                // RHS needs to be a double.
-                let rhs = format!("double({rhs})");
-
-                D::compile_instruction_powf(f, &lhs, &rhs, elem)
-            }
-            _ => D::compile_instruction_powf(f, &lhs, &rhs, elem),
-        }
-    }
-
-    // Powi doesn't support half and no half equivalent exists
-    fn unroll_vec(
-        f: &mut Formatter<'_>,
-        lhs: &Variable<D>,
-        rhs: &Variable<D>,
-        out: &Variable<D>,
-    ) -> core::fmt::Result {
-        let item_out = out.item();
-        let index = out.item().vectorization;
-
-        let out = out.fmt_left();
-        writeln!(f, "{out} = {item_out}{{")?;
-        for i in 0..index {
-            let lhsi = lhs.index(i);
-            let rhsi = rhs.index(i);
-
-            Self::format_scalar(f, lhsi, rhsi, item_out)?;
-            f.write_str(", ")?;
-        }
-
-        f.write_str("};\n")
-    }
-}
-pub struct ArcTan2;
-
-impl<D: Dialect> Binary<D> for ArcTan2 {
-    // ArcTan2 doesn't support half and no half equivalent exists
-    fn format_scalar<Lhs: Display, Rhs: Display>(
-        f: &mut std::fmt::Formatter<'_>,
-        lhs: Lhs,
-        rhs: Rhs,
-        item: Item<D>,
-    ) -> std::fmt::Result {
-        let elem = item.elem;
-        match elem {
-            Elem::F16 | Elem::F16x2 | Elem::BF16 | Elem::BF16x2 => {
-                write!(f, "{elem}(atan2(float({lhs}), float({rhs})))")
-            }
-            _ => {
-                write!(f, "atan2({lhs}, {rhs})")
-            }
-        }
-    }
-
-    // ArcTan2 doesn't support half and no half equivalent exists
-    fn unroll_vec(
-        f: &mut Formatter<'_>,
-        lhs: &Variable<D>,
-        rhs: &Variable<D>,
-        out: &Variable<D>,
-    ) -> core::fmt::Result {
-        let item_out = out.item();
-        let index = out.item().vectorization;
-
-        let out = out.fmt_left();
-        writeln!(f, "{out} = {item_out}{{")?;
-        for i in 0..index {
-            let lhsi = lhs.index(i);
-            let rhsi = rhs.index(i);
-
-            Self::format_scalar(f, lhsi, rhsi, item_out)?;
-            f.write_str(", ")?;
-        }
-
-        f.write_str("};\n")
-    }
-}
-
-pub struct Hypot;
-
-impl<D: Dialect> Binary<D> for Hypot {
-    // Hypot doesn't support half and no half equivalent exists
-    fn format_scalar<Lhs, Rhs>(
-        f: &mut Formatter<'_>,
-        lhs: Lhs,
-        rhs: Rhs,
-        item: Item<D>,
-    ) -> std::fmt::Result
-    where
-        Lhs: Component<D>,
-        Rhs: Component<D>,
+pub fn fmt_index(ctx: &Context, list: Value, index: Value) -> String {
+    let list_ty = list.get_type(ctx).deref(ctx);
+    let list = list.name(ctx);
+    let index = index.name(ctx);
+    // Array nested in pointer, deref first
+    if let Some(PointerType { inner, .. }) = list_ty.downcast_ref()
+        && inner.deref(ctx).is::<ArrayType>()
     {
-        let elem = item.elem;
-        let lhs = lhs.to_string();
-        let rhs = rhs.to_string();
-        match elem {
-            Elem::F16 | Elem::F16x2 | Elem::BF16 | Elem::BF16x2 => {
-                let lhs = format!("float({lhs})");
-                let rhs = format!("float({rhs})");
-                write!(f, "{elem}(")?;
-                D::compile_instruction_hypot(f, &lhs, &rhs, Elem::F32)?;
-                write!(f, ")")
-            }
-            _ => D::compile_instruction_hypot(f, &lhs, &rhs, elem),
-        }
-    }
-
-    // Hypot doesn't support half and no half equivalent exists
-    fn unroll_vec(
-        f: &mut Formatter<'_>,
-        lhs: &Variable<D>,
-        rhs: &Variable<D>,
-        out: &Variable<D>,
-    ) -> core::fmt::Result {
-        let item_out = out.item();
-        let index = out.item().vectorization;
-
-        let out = out.fmt_left();
-        writeln!(f, "{out} = {item_out}{{")?;
-        for i in 0..index {
-            let lhsi = lhs.index(i);
-            let rhsi = rhs.index(i);
-
-            Self::format_scalar(f, lhsi, rhsi, item_out)?;
-            f.write_str(", ")?;
-        }
-
-        f.write_str("};\n")
+        format!("(*{list})[{index}]")
+    } else {
+        format!("{list}[{index}]")
     }
 }
 
-pub struct Rhypot;
-
-impl<D: Dialect> Binary<D> for Rhypot {
-    // Rhypot doesn't support half and no half equivalent exists
-    fn format_scalar<Lhs, Rhs>(
-        f: &mut Formatter<'_>,
-        lhs: Lhs,
-        rhs: Rhs,
-        item: Item<D>,
-    ) -> std::fmt::Result
-    where
-        Lhs: Component<D>,
-        Rhs: Component<D>,
-    {
-        let elem = item.elem;
-        let lhs = lhs.to_string();
-        let rhs = rhs.to_string();
-        match elem {
-            Elem::F16 | Elem::F16x2 | Elem::BF16 | Elem::BF16x2 => {
-                let lhs = format!("float({lhs})");
-                let rhs = format!("float({rhs})");
-                write!(f, "{elem}(")?;
-                D::compile_instruction_rhypot(f, &lhs, &rhs, Elem::F32)?;
-                write!(f, ")")
-            }
-            _ => D::compile_instruction_rhypot(f, &lhs, &rhs, elem),
-        }
-    }
-
-    // Rhypot doesn't support half and no half equivalent exists
-    fn unroll_vec(
-        f: &mut Formatter<'_>,
-        lhs: &Variable<D>,
-        rhs: &Variable<D>,
-        out: &Variable<D>,
-    ) -> core::fmt::Result {
-        let item_out = out.item();
-        let index = out.item().vectorization;
-
-        let out = out.fmt_left();
-        writeln!(f, "{out} = {item_out}{{")?;
-        for i in 0..index {
-            let lhsi = lhs.index(i);
-            let rhsi = rhs.index(i);
-
-            Self::format_scalar(f, lhsi, rhsi, item_out)?;
-            f.write_str(", ")?;
-        }
-
-        f.write_str("};\n")
-    }
-}
-
-pub struct Max;
-
-impl<D: Dialect> Binary<D> for Max {
-    fn format_scalar<Lhs: Display, Rhs: Display>(
-        f: &mut std::fmt::Formatter<'_>,
-        lhs: Lhs,
-        rhs: Rhs,
-        item: Item<D>,
-    ) -> std::fmt::Result {
-        D::compile_instruction_max_function_name(f, item)?;
-        write!(f, "({lhs}, {rhs})")
-    }
-}
-
-pub struct Min;
-
-impl<D: Dialect> Binary<D> for Min {
-    fn format_scalar<Lhs: Display, Rhs: Display>(
-        f: &mut std::fmt::Formatter<'_>,
-        lhs: Lhs,
-        rhs: Rhs,
-        item: Item<D>,
-    ) -> std::fmt::Result {
-        D::compile_instruction_min_function_name(f, item)?;
-        write!(f, "({lhs}, {rhs})")
-    }
-}
-
-pub struct IndexAssign;
-pub struct Index;
-
-impl IndexAssign {
-    pub fn format<D: Dialect>(
-        f: &mut Formatter<'_>,
-        index: &Variable<D>,
-        value: &Variable<D>,
-        out_list: &Variable<D>,
-        vector_size: u32,
-    ) -> std::fmt::Result {
-        if matches!(
-            out_list,
-            Variable::LocalMut { .. } | Variable::LocalConst { .. }
-        ) {
-            return IndexAssignVector::format(f, index, value, out_list);
-        };
-
-        if vector_size > 0 {
-            let mut item = out_list.item();
-            item.vectorization = vector_size as usize;
-            let addr_space = D::address_space_for_variable(out_list);
-            let qualifier = out_list.const_qualifier();
-            let tmp = Variable::tmp_declared(item);
-
-            writeln!(
-                f,
-                "{qualifier} {addr_space}{item} *{tmp} = reinterpret_cast<{qualifier} {item}*>({out_list});"
-            )?;
-
-            return IndexAssign::format(f, index, value, &tmp, 0);
-        }
-
-        let out_item = out_list.item();
-
-        if index.item().vectorization == 1 {
-            write!(f, "{}[{index}] = ", out_list.fmt_left())?;
-            Self::format_scalar(f, *index, *value, out_item)?;
-            f.write_str(";\n")
-        } else {
-            Self::unroll_vec(f, index, value, out_list)
-        }
-    }
-    fn format_scalar<D: Dialect, Lhs, Rhs>(
-        f: &mut Formatter<'_>,
-        _lhs: Lhs,
-        rhs: Rhs,
-        item_out: Item<D>,
-    ) -> std::fmt::Result
-    where
-        Lhs: Component<D>,
-        Rhs: Component<D>,
-    {
-        let item_rhs = rhs.item();
-
-        let format_vec = |f: &mut Formatter<'_>, cast: bool| {
-            writeln!(f, "{item_out}{{")?;
-            for i in 0..item_out.vectorization {
-                if cast {
-                    writeln!(f, "{}({}),", item_out.elem, rhs.index(i))?;
-                } else {
-                    writeln!(f, "{},", rhs.index(i))?;
-                }
-            }
-            f.write_str("}")?;
-
-            Ok(())
-        };
-
-        if item_out.vectorization != item_rhs.vectorization {
-            format_vec(f, item_out != item_rhs)
-        } else if item_out.elem != item_rhs.elem {
-            if item_out.vectorization > 1 {
-                format_vec(f, true)?;
-            } else {
-                write!(f, "{}({rhs})", item_out.elem)?;
-            }
-            Ok(())
-        } else if rhs.is_const() && item_rhs.vectorization > 1 {
-            // Reinterpret cast in case rhs is optimized
-            write!(f, "reinterpret_cast<")?;
-            D::compile_local_memory_qualifier(f)?;
-            write!(f, " {item_out} const&>({rhs})")
-        } else {
-            write!(f, "{rhs}")
-        }
-    }
-
-    fn unroll_vec<D: Dialect>(
-        f: &mut Formatter<'_>,
-        lhs: &Variable<D>,
-        rhs: &Variable<D>,
-        out: &Variable<D>,
-    ) -> std::fmt::Result {
-        let item_lhs = lhs.item();
-        let out_item = out.item();
-        let out = out.fmt_left();
-
-        for i in 0..item_lhs.vectorization {
-            let lhsi = lhs.index(i);
-            let rhsi = rhs.index(i);
-            write!(f, "{out}[{lhs}] = ")?;
-            Self::format_scalar(f, lhsi, rhsi, out_item)?;
-            f.write_str(";\n")?;
-        }
-
-        Ok(())
-    }
-}
-
-impl Index {
-    pub(crate) fn format<D: Dialect>(
-        f: &mut Formatter<'_>,
-        list: &Variable<D>,
-        index: &Variable<D>,
-        out: &Variable<D>,
-        vector_size: u32,
-    ) -> std::fmt::Result {
-        if matches!(
-            list,
-            Variable::LocalMut { .. } | Variable::LocalConst { .. } | Variable::Constant(..)
-        ) {
-            return IndexVector::format(f, list, index, out);
-        }
-
-        if vector_size > 0 {
-            let mut item = list.item();
-            item.vectorization = vector_size as usize;
-            let addr_space = D::address_space_for_variable(list);
-            let qualifier = list.const_qualifier();
-            let tmp = Variable::tmp_declared(item);
-
-            writeln!(
-                f,
-                "{qualifier} {addr_space}{item} *{tmp} = reinterpret_cast<{qualifier} {item}*>({list});"
-            )?;
-
-            return Index::format(f, &tmp, index, out, 0);
-        }
-
-        let item_out = out.item();
-        if let Elem::Atomic(_) = item_out.elem {
-            let addr_space = D::address_space_for_variable(list);
-            writeln!(f, "{addr_space}{item_out}* {out} = &{list}[{index}];")
-        } else if matches!(item_out.elem, Elem::Barrier(_)) {
-            let addr_space = D::address_space_for_variable(list);
-            writeln!(f, "{addr_space}{}& {out} = {list}[{index}];", item_out.elem)
-        } else {
-            let out = out.fmt_left();
-            write!(f, "{out} = ")?;
-            Self::format_scalar(f, *list, *index, item_out)?;
-            f.write_str(";\n")
-        }
-    }
-
-    fn format_scalar<D: Dialect, Lhs, Rhs>(
-        f: &mut Formatter<'_>,
-        lhs: Lhs,
-        rhs: Rhs,
-        item_out: Item<D>,
-    ) -> std::fmt::Result
-    where
-        Lhs: Component<D>,
-        Rhs: Component<D>,
-    {
-        let item_lhs = lhs.item();
-
-        let format_vec = |f: &mut Formatter<'_>| {
-            writeln!(f, "{item_out}{{")?;
-            for i in 0..item_out.vectorization {
-                write!(f, "{}({lhs}[{rhs}].i_{i}),", item_out.elem)?;
-            }
-            f.write_str("}")?;
-
-            Ok(())
-        };
-
-        if item_out.elem != item_lhs.elem {
-            if item_out.vectorization > 1 {
-                format_vec(f)
-            } else {
-                write!(f, "{}({lhs}[{rhs}])", item_out.elem)
-            }
-        } else {
-            write!(f, "{lhs}[{rhs}]")
-        }
-    }
-}
-
-/// The goal is to support indexing of vectorized types.
-///
-/// # Examples
-///
-/// ```c
-/// float4 rhs;
-/// float item = var[0]; // We want that.
-/// float item = var.x; // So we compile to that.
-/// ```
-struct IndexVector<D: Dialect> {
-    _dialect: PhantomData<D>,
-}
-
-/// The goal is to support indexing of vectorized types.
-///
-/// # Examples
-///
-/// ```c
-/// float4 var;
-///
-/// var[0] = 1.0; // We want that.
-/// var.x = 1.0;  // So we compile to that.
-/// ```
-struct IndexAssignVector<D: Dialect> {
-    _dialect: PhantomData<D>,
-}
-
-impl<D: Dialect> IndexVector<D> {
-    fn format(
-        f: &mut Formatter<'_>,
-        lhs: &Variable<D>,
-        rhs: &Variable<D>,
-        out: &Variable<D>,
-    ) -> std::fmt::Result {
-        match rhs {
-            Variable::Constant(value, _elem) => {
-                let index = value.as_usize();
-                let out = out.index(index);
-                let lhs = lhs.index(index);
-                let out = out.fmt_left();
-                writeln!(f, "{out} = {lhs};")
-            }
-            _ => {
-                let elem = out.elem();
-                let qualifier = out.const_qualifier();
-                let addr_space = D::address_space_for_variable(out);
-                let out = out.fmt_left();
-                writeln!(
-                    f,
-                    "{out} = reinterpret_cast<{addr_space}{elem}{qualifier}*>(&{lhs})[{rhs}];"
-                )
-            }
-        }
-    }
-}
-
-impl<D: Dialect> IndexAssignVector<D> {
-    fn format(
-        f: &mut Formatter<'_>,
-        lhs: &Variable<D>,
-        rhs: &Variable<D>,
-        out: &Variable<D>,
-    ) -> std::fmt::Result {
-        let index = match lhs {
-            Variable::Constant(value, _) => value.as_usize(),
-            _ => {
-                let elem = out.elem();
-                let addr_space = D::address_space_for_variable(out);
-                return writeln!(f, "*(({addr_space}{elem}*)&{out} + {lhs}) = {rhs};");
-            }
-        };
-
-        let out = out.index(index);
-        let rhs = rhs.index(index);
-
-        writeln!(f, "{out} = {rhs};")
-    }
-}
+shared_op!(memory::CopyOp, |op, ctx| {
+    let source = op.source(ctx).name(ctx);
+    let dest = op.destination(ctx).name(ctx);
+    (0..op.len(ctx).0)
+        .map(|i| format!("*({dest} + {i}) = *({source} + {i});\n"))
+        .join("")
+});

@@ -65,6 +65,7 @@
 // documented; the allow is for the ones that are not.
 #![allow(missing_docs)]
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d};
@@ -416,7 +417,7 @@ pub const MAX_TRIES: u32 = 60;
 /// The log-density (or log-mass) of `kind` at `x`.
 #[cube]
 pub fn log_prob_of(x: f32, a: f32, b: f32, c: f32, nf: NonFinite, #[comptime] kind: u32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if comptime!(kind == 0) {
         // Normal(loc = a, scale = b).
         let z = (x - a) / b;
@@ -551,7 +552,7 @@ pub fn log_prob_of(x: f32, a: f32, b: f32, c: f32, nf: NonFinite, #[comptime] ki
 /// [`log_prob_grad_of()`], which is the value minus this mean.
 #[cube]
 pub fn cont_bernoulli_mean(t: f32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if f32::abs(t) > 0.02f32 {
         out = 1.0f32 / (-special::expm1_f32(-t)) - 1.0f32 / t;
     } else {
@@ -570,7 +571,7 @@ pub fn cont_bernoulli_mean(t: f32) -> f32 {
 pub fn cont_bernoulli_log_norm(logits: f32) -> f32 {
     let p = 1.0f32 / (1.0f32 + f32::exp(-logits));
     let d = p - 0.5f32;
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if f32::abs(d) > 1.0e-3f32 {
         out = f32::ln(f32::abs(f32::ln(1.0f32 - p) - f32::ln(p)))
             - f32::ln(f32::abs(1.0f32 - 2.0f32 * p));
@@ -592,7 +593,7 @@ pub fn cont_bernoulli_log_norm(logits: f32) -> f32 {
 /// [`Kind::Poisson`] answerable at all.
 #[cube]
 pub fn gammainc_p(a: f32, x: f32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if x > 0.0f32 {
         // The factor both branches share, formed in the log so that a large `a`
         // does not overflow on the way to a result in `[0, 1]`.
@@ -600,7 +601,7 @@ pub fn gammainc_p(a: f32, x: f32) -> f32 {
         if x < a + 1.0f32 {
             let mut term = 1.0f32 / a;
             let mut sum = term;
-            let mut n: u32 = 1;
+            let mut n = 1u32;
             while n < 300u32 {
                 term = term * x / (a + n as f32);
                 sum += term;
@@ -622,7 +623,7 @@ pub fn gammainc_p(a: f32, x: f32) -> f32 {
             let mut cj = 1.0e30f32;
             let mut dj = 1.0f32 / bj;
             let mut h = dj;
-            let mut i: u32 = 1;
+            let mut i = 1u32;
             while i < 300u32 {
                 let fi = i as f32;
                 let an = fi * (a - fi);
@@ -657,7 +658,7 @@ pub fn gammainc_p(a: f32, x: f32) -> f32 {
 /// before it ever launches, so the value is never observed.
 #[cube]
 pub fn cdf_of(x: f32, a: f32, b: f32, c: f32, nf: NonFinite, #[comptime] kind: u32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     out = nf.nan;
     if comptime!(kind == 0) {
         out = special::std_normal_cdf_f32((x - a) / b);
@@ -752,7 +753,7 @@ pub fn cdf_of(x: f32, a: f32, b: f32, c: f32, nf: NonFinite, #[comptime] kind: u
 /// `NaN` where there is no closed form, as in [`cdf_of()`].
 #[cube]
 pub fn icdf_of(q: f32, a: f32, b: f32, c: f32, nf: NonFinite, #[comptime] kind: u32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     out = nf.nan;
     if comptime!(Kind::code_has_icdf(kind)) {
         out = closed_form_icdf_of(q, a, b, c, kind);
@@ -766,7 +767,7 @@ pub fn icdf_of(q: f32, a: f32, b: f32, c: f32, nf: NonFinite, #[comptime] kind: 
 /// [`NonFinite`] to reach it.
 #[cube]
 pub fn closed_form_icdf_of(q: f32, a: f32, b: f32, c: f32, #[comptime] kind: u32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if comptime!(kind == 0) {
         out = a + b * special::std_normal_icdf_f32(q);
     } else if comptime!(kind == 1) {
@@ -819,7 +820,7 @@ pub fn closed_form_icdf_of(q: f32, a: f32, b: f32, c: f32, #[comptime] kind: u32
 /// those before launching.
 #[cube]
 pub fn entropy_of(a: f32, b: f32, c: f32, nf: NonFinite, #[comptime] kind: u32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     out = nf.nan;
     if comptime!(kind == 0) {
         out = f32::ln(b) + special::HALF_LN_2PI + 0.5f32;
@@ -902,7 +903,7 @@ pub fn moment_of(
     #[comptime] kind: u32,
     #[comptime] which: u32,
 ) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     out = nf.nan;
     if comptime!(kind == 0) {
         if comptime!(which == 0) {
@@ -1195,7 +1196,7 @@ pub fn std_gamma_sample(
     #[comptime] wide: bool,
 ) -> f32 {
     let mut alpha = shape;
-    let mut boost: f32 = 1.0;
+    let mut boost = 1.0f32;
     if shape < 1.0f32 {
         alpha = shape + 1.0f32;
         let u = uniform_at(index, index_hi, base + MAX_TRIES, key_lo, key_hi, wide);
@@ -1204,7 +1205,7 @@ pub fn std_gamma_sample(
     let d = alpha - 1.0f32 / 3.0f32;
     let cc = 1.0f32 / f32::sqrt(9.0f32 * d);
     let mut acc = d;
-    let mut i: u32 = 0;
+    let mut i = 0u32;
     while i < MAX_TRIES {
         let bits = rng::draw_block(index, index_hi, base + i, key_lo, key_hi, wide);
         let z = special::std_normal_icdf_f32(rng::unit_open(bits.a));
@@ -1217,7 +1218,7 @@ pub fn std_gamma_sample(
         if root > 0.0f32 {
             let v = root * root * root;
             let z2 = z * z;
-            let mut taken: f32 = 0.0;
+            let mut taken = 0.0f32;
             if u < 1.0f32 - 0.0331f32 * z2 * z2 {
                 taken = 1.0f32;
             } else if f32::ln(u) < 0.5f32 * z2 + d * (1.0f32 - v + f32::ln(v)) {
@@ -1251,13 +1252,13 @@ pub fn poisson_sample(
     key_hi: u32,
     #[comptime] wide: bool,
 ) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if rate < 10.0f32 {
         let u = uniform_at(index, index_hi, base, key_lo, key_hi, wide);
-        let mut k: f32 = 0.0;
+        let mut k = 0.0f32;
         let mut term = f32::exp(-rate);
         let mut cum = term;
-        let mut i: u32 = 0;
+        let mut i = 0u32;
         while i < 200u32 {
             let mut next_k = k;
             let mut next_term = term;
@@ -1285,19 +1286,19 @@ pub fn poisson_sample(
         let v_r = 0.9277f32 - 3.6224f32 / (bb - 2.0f32);
         let log_rate = f32::ln(rate);
         let mut acc = f32::floor(rate);
-        let mut i: u32 = 0;
+        let mut i = 0u32;
         while i < MAX_TRIES {
             let bits = rng::draw_block(index, index_hi, base + i, key_lo, key_hi, wide);
             let u = rng::unit_open(bits.a) - 0.5f32;
             let v = rng::unit_open(bits.b);
             let us = 0.5f32 - f32::abs(u);
             let k = f32::floor((2.0f32 * aa / us + bb) * u + rate + 0.43f32);
-            let mut taken: f32 = 0.0;
+            let mut taken = 0.0f32;
             if us >= 0.07f32 && v <= v_r {
                 taken = 1.0f32;
             }
             if taken < 0.5f32 {
-                let mut usable: f32 = 1.0;
+                let mut usable = 1.0f32;
                 if k < 0.0f32 {
                     usable = 0.0f32;
                 }
@@ -1349,7 +1350,7 @@ pub fn binomial_sample(
 ) -> f32 {
     let raw_p = 1.0f32 / (1.0f32 + f32::exp(-logits));
     let mut p = raw_p;
-    let mut flip: f32 = 0.0;
+    let mut flip = 0.0f32;
     if raw_p > 0.5f32 {
         p = 1.0f32 - raw_p;
         flip = 1.0f32;
@@ -1357,14 +1358,14 @@ pub fn binomial_sample(
     let n = f32::floor(trials + 0.5f32);
     let q = 1.0f32 - p;
     let mean = n * p;
-    let mut draw: f32 = 0.0;
+    let mut draw = 0.0f32;
     if mean < 10.0f32 {
         let u = uniform_at(index, index_hi, base, key_lo, key_hi, wide);
         let ratio = p / q;
-        let mut k: f32 = 0.0;
+        let mut k = 0.0f32;
         let mut term = f32::exp(n * f32::ln(q));
         let mut cum = term;
-        let mut i: u32 = 0;
+        let mut i = 0u32;
         while i < 1000u32 {
             let mut next_k = k;
             let mut next_term = term;
@@ -1405,21 +1406,21 @@ pub fn binomial_sample(
                 + m * ln_p
                 + (n - m) * ln_q;
         let mut acc = m;
-        let mut i: u32 = 0;
+        let mut i = 0u32;
         while i < MAX_TRIES {
             let bits = rng::draw_block(index, index_hi, base + i, key_lo, key_hi, wide);
             let u = rng::unit_open(bits.a) - 0.5f32;
             let v = rng::unit_open(bits.b);
             let us = 0.5f32 - f32::abs(u);
             let k = f32::floor((2.0f32 * aa / us + bb) * u + centre);
-            let mut usable: f32 = 1.0;
+            let mut usable = 1.0f32;
             if k < 0.0f32 {
                 usable = 0.0f32;
             }
             if k > n {
                 usable = 0.0f32;
             }
-            let mut taken: f32 = 0.0;
+            let mut taken = 0.0f32;
             if usable > 0.5f32 {
                 if us >= 0.07f32 && v <= v_r {
                     taken = 1.0f32;
@@ -1478,7 +1479,7 @@ pub fn von_mises_sample(
     key_hi: u32,
     #[comptime] wide: bool,
 ) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if concentration < 1.0e-4f32 {
         out = special::PI
             * (2.0f32 * uniform_at(index, index_hi, base, key_lo, key_hi, wide) - 1.0f32);
@@ -1486,8 +1487,8 @@ pub fn von_mises_sample(
         let tau = 1.0f32 + f32::sqrt(1.0f32 + 4.0f32 * concentration * concentration);
         let rho = (tau - f32::sqrt(2.0f32 * tau)) / (2.0f32 * concentration);
         let r = (1.0f32 + rho * rho) / (2.0f32 * rho);
-        let mut acc: f32 = 0.0;
-        let mut i: u32 = 0;
+        let mut acc = 0.0f32;
+        let mut i = 0u32;
         while i < MAX_TRIES {
             let bits = rng::draw_block(index, index_hi, base + i, key_lo, key_hi, wide);
             let u1 = rng::unit_open(bits.a);
@@ -1496,7 +1497,7 @@ pub fn von_mises_sample(
             let z = f32::cos(special::PI * u1);
             let f = (1.0f32 + r * z) / (r + z);
             let cc = concentration * (r - f);
-            let mut taken: f32 = 0.0;
+            let mut taken = 0.0f32;
             if u2 < cc * (2.0f32 - cc) {
                 taken = 1.0f32;
             } else if f32::ln(cc / u2) + 1.0f32 - cc >= 0.0f32 {
@@ -1533,7 +1534,7 @@ pub fn wrap_angle(x: f32) -> f32 {
 /// caller ever sees because the host picks the path.
 #[cube]
 pub fn sample_from_bits_of(bits: u32, a: f32, b: f32, c: f32, #[comptime] kind: u32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if comptime!(kind <= 11) {
         // Everything with an elementary quantile is sampled by inverting it: one
         // uniform, no rejection, and a draw that is a differentiable function of the
@@ -1581,7 +1582,7 @@ pub fn sample_of(
     #[comptime] kind: u32,
     #[comptime] wide: bool,
 ) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if comptime!(kind <= 11) {
         out = sample_from_bits_of(
             rng::draw_lane(index, index_hi, 0u32, key_lo, key_hi, wide),
@@ -1655,10 +1656,10 @@ pub fn sigmoid_f32(t: f32) -> f32 {
 /// own `log_prob` covers by accepting a non-integer `value`.
 #[cube]
 pub fn log_prob_grad_of(x: f32, a: f32, b: f32, c: f32, #[comptime] kind: u32) -> Grad4 {
-    let mut dx: f32 = 0.0;
-    let mut da: f32 = 0.0;
-    let mut db: f32 = 0.0;
-    let mut dc: f32 = 0.0;
+    let mut dx = 0.0f32;
+    let mut da = 0.0f32;
+    let mut db = 0.0f32;
+    let mut dc = 0.0f32;
     if comptime!(kind == 0) {
         let z = (x - a) / b;
         dx = -z / b;
@@ -1813,9 +1814,9 @@ pub fn log_prob_grad_of(x: f32, a: f32, b: f32, c: f32, #[comptime] kind: u32) -
 /// so that a caller cannot silently differentiate something that was never computed.
 #[cube]
 pub fn entropy_grad_of(a: f32, b: f32, c: f32, nf: NonFinite, #[comptime] kind: u32) -> Grad4 {
-    let mut da: f32 = 0.0;
-    let mut db: f32 = 0.0;
-    let mut dc: f32 = 0.0;
+    let mut da = 0.0f32;
+    let mut db = 0.0f32;
+    let mut dc = 0.0f32;
     da = nf.nan;
     db = nf.nan;
     if comptime!(kind == 0) {
@@ -1903,10 +1904,10 @@ pub fn entropy_grad_of(a: f32, b: f32, c: f32, nf: NonFinite, #[comptime] kind: 
 /// leave every slot at zero, and the host layer refuses to build the node.
 #[cube]
 pub fn icdf_grad_of(q: f32, a: f32, b: f32, c: f32, #[comptime] kind: u32) -> Grad4 {
-    let mut dq: f32 = 0.0;
-    let mut da: f32 = 0.0;
-    let mut db: f32 = 0.0;
-    let mut dc: f32 = 0.0;
+    let mut dq = 0.0f32;
+    let mut da = 0.0f32;
+    let mut db = 0.0f32;
+    let mut dc = 0.0f32;
     dc = 0.0f32;
     if comptime!(kind == 0) {
         let z = special::std_normal_icdf_f32(q);
@@ -1994,10 +1995,10 @@ pub fn rsample_grad_of(
     #[comptime] kind: u32,
     #[comptime] wide: bool,
 ) -> Grad4 {
-    let mut dq: f32 = 0.0;
-    let mut da: f32 = 0.0;
-    let mut db: f32 = 0.0;
-    let mut dc: f32 = 0.0;
+    let mut dq = 0.0f32;
+    let mut da = 0.0f32;
+    let mut db = 0.0f32;
+    let mut dc = 0.0f32;
     if comptime!(kind <= 11) {
         let u = uniform_at(index, index_hi, 0u32, key_lo, key_hi, wide);
         let g = icdf_grad_of(u, a, b, c, kind);
@@ -2053,12 +2054,12 @@ pub mod op {
 /// broadcast over the batch and `1` for one that varies with it, which is how a
 /// scalar parameter costs a register instead of a materialised tensor.
 #[cube(launch_unchecked)]
-fn pointwise_kernel<E: Float + CubeElement>(
-    value: &Array<E>,
-    pa: &Array<E>,
-    pb: &Array<E>,
-    pc: &Array<E>,
-    out: &mut Array<E>,
+fn pointwise_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    value: &[E],
+    pa: &[E],
+    pb: &[E],
+    pc: &[E],
+    out: &mut [E],
     n: u32,
     batch: u32,
     stride_a: u32,
@@ -2071,13 +2072,12 @@ fn pointwise_kernel<E: Float + CubeElement>(
     #[comptime] tiled: bool,
     #[comptime] group: u32,
 ) {
-    let nf = NonFinite { inf, nan };
     #[unroll]
     for slot in 0..group {
         let i = ABSOLUTE_POS * group as usize + slot as usize;
         if i < n as usize {
             pointwise_at::<E>(
-                value, pa, pb, pc, out, i, batch, stride_a, stride_b, stride_c, nf, kind, which,
+                value, pa, pb, pc, out, i, batch, stride_a, stride_b, stride_c, NonFinite { inf, nan }, kind, which,
                 tiled,
             );
         }
@@ -2092,12 +2092,12 @@ fn pointwise_kernel<E: Float + CubeElement>(
 /// parameter is a broadcast scalar, its logarithm is loaded from the same address
 /// four times running and the compiler keeps it in a register.
 #[cube]
-fn pointwise_at<E: Float + CubeElement>(
-    value: &Array<E>,
-    pa: &Array<E>,
-    pb: &Array<E>,
-    pc: &Array<E>,
-    out: &mut Array<E>,
+fn pointwise_at<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    value: &[E],
+    pa: &[E],
+    pb: &[E],
+    pc: &[E],
+    out: &mut [E],
     i: usize,
     batch: u32,
     stride_a: u32,
@@ -2121,7 +2121,7 @@ fn pointwise_at<E: Float + CubeElement>(
             let a = f32::cast_from(pa[p * stride_a as usize]);
             let b = f32::cast_from(pb[p * stride_b as usize]);
             let c = f32::cast_from(pc[p * stride_c as usize]);
-            let mut r: f32 = 0.0;
+            let mut r = 0.0f32;
             if comptime!(which == 0) {
                 r = log_prob_of(x, a, b, c, nf, kind);
             } else if comptime!(which == 1) {
@@ -2136,11 +2136,11 @@ fn pointwise_at<E: Float + CubeElement>(
 
 /// Up to three parameters in, one summary out: entropy, mean, variance or mode.
 #[cube(launch_unchecked)]
-fn param_kernel<E: Float + CubeElement>(
-    pa: &Array<E>,
-    pb: &Array<E>,
-    pc: &Array<E>,
-    out: &mut Array<E>,
+fn param_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    pa: &[E],
+    pb: &[E],
+    pc: &[E],
+    out: &mut [E],
     n: u32,
     stride_a: u32,
     stride_b: u32,
@@ -2156,7 +2156,7 @@ fn param_kernel<E: Float + CubeElement>(
         let b = f32::cast_from(pb[i * stride_b as usize]);
         let c = f32::cast_from(pc[i * stride_c as usize]);
         let nf = NonFinite { inf, nan };
-        let mut r: f32 = 0.0;
+        let mut r = 0.0f32;
         if comptime!(which == 3) {
             r = entropy_of(a, b, c, nf, kind);
         } else {
@@ -2172,11 +2172,11 @@ fn param_kernel<E: Float + CubeElement>(
 /// Factored out so the scalar and the four-at-a-time paths of `sample_kernel` are
 /// literally the same code with a different source of randomness.
 #[cube]
-fn emit_draw<E: Float + CubeElement>(
-    pa: &Array<E>,
-    pb: &Array<E>,
-    pc: &Array<E>,
-    out: &mut Array<E>,
+fn emit_draw<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    pa: &[E],
+    pb: &[E],
+    pc: &[E],
+    out: &mut [E],
     i: usize,
     batch: u32,
     stride_a: u32,
@@ -2201,11 +2201,11 @@ fn emit_draw<E: Float + CubeElement>(
 /// it wraps at the batch size, which is what makes a `[samples, batch]` draw read a
 /// `[batch]` parameter.
 #[cube(launch_unchecked)]
-fn sample_kernel<E: Float + CubeElement>(
-    pa: &Array<E>,
-    pb: &Array<E>,
-    pc: &Array<E>,
-    out: &mut Array<E>,
+fn sample_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    pa: &[E],
+    pb: &[E],
+    pc: &[E],
+    out: &mut [E],
     n: u32,
     batch: u32,
     stride_a: u32,
@@ -2338,7 +2338,7 @@ pub(crate) fn pointwise<R: Runtime, E: FloatElem>(
         work_per_element(kind) * POINTWISE_GROUP as usize,
     );
     unsafe {
-        pointwise_kernel::launch_unchecked::<E, R>(
+        pointwise_kernel::launch_unchecked::<E>(
             value.client(),
             count,
             dim,
@@ -2379,7 +2379,7 @@ pub(crate) fn parameterwise<R: Runtime, E: FloatElem>(
     let bound = params.map(|p| Bound::new(p, n));
     let (count, dim) = launch_1d(device.client(), n, work_per_element(kind));
     unsafe {
-        param_kernel::launch_unchecked::<E, R>(
+        param_kernel::launch_unchecked::<E>(
             device.client(),
             count,
             dim,
@@ -2424,7 +2424,7 @@ pub(crate) fn sample<R: Runtime, E: FloatElem>(
     let units = if lane_batched { n.div_ceil(4) } else { n };
     let (count, dim) = launch_1d(device.client(), units, work_per_element(kind).max(64));
     unsafe {
-        sample_kernel::launch_unchecked::<E, R>(
+        sample_kernel::launch_unchecked::<E>(
             device.client(),
             count,
             dim,
@@ -2479,16 +2479,16 @@ fn work_per_element(kind: Kind) -> usize {
 /// wants `∂/∂logits` compiles a kernel that only computes and only writes that. The
 /// unwanted buffers are never touched, so they can be — and are — one element wide.
 #[cube(launch_unchecked)]
-fn pointwise_grad_kernel<E: Float + CubeElement>(
-    upstream: &Array<E>,
-    value: &Array<E>,
-    pa: &Array<E>,
-    pb: &Array<E>,
-    pc: &Array<E>,
-    gx: &mut Array<E>,
-    ga: &mut Array<E>,
-    gb: &mut Array<E>,
-    gc: &mut Array<E>,
+fn pointwise_grad_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    upstream: &[E],
+    value: &[E],
+    pa: &[E],
+    pb: &[E],
+    pc: &[E],
+    gx: &mut [E],
+    ga: &mut [E],
+    gb: &mut [E],
+    gc: &mut [E],
     n: u32,
     batch: u32,
     stride_a: u32,
@@ -2515,10 +2515,10 @@ fn pointwise_grad_kernel<E: Float + CubeElement>(
         let up = f32::cast_from(upstream[i]);
         // The struct comes apart into four scalars because a `#[cube]` variable
         // cannot be reassigned wholesale from a branch.
-        let mut dx: f32 = 0.0;
-        let mut da: f32 = 0.0;
-        let mut db: f32 = 0.0;
-        let mut dc: f32 = 0.0;
+        let mut dx = 0.0f32;
+        let mut da = 0.0f32;
+        let mut db = 0.0f32;
+        let mut dc = 0.0f32;
         if comptime!(which == 0) {
             let g = log_prob_grad_of(x, a, b, c, kind);
             dx = g.dx;
@@ -2552,14 +2552,14 @@ fn pointwise_grad_kernel<E: Float + CubeElement>(
 /// Both take no value argument, which is the only reason they share a kernel: an
 /// entropy has none, and a draw's "value" is a uniform the caller never sees.
 #[cube(launch_unchecked)]
-fn param_grad_kernel<E: Float + CubeElement>(
-    upstream: &Array<E>,
-    pa: &Array<E>,
-    pb: &Array<E>,
-    pc: &Array<E>,
-    ga: &mut Array<E>,
-    gb: &mut Array<E>,
-    gc: &mut Array<E>,
+fn param_grad_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    upstream: &[E],
+    pa: &[E],
+    pb: &[E],
+    pc: &[E],
+    ga: &mut [E],
+    gb: &mut [E],
+    gc: &mut [E],
     n: u32,
     batch: u32,
     stride_a: u32,
@@ -2585,9 +2585,9 @@ fn param_grad_kernel<E: Float + CubeElement>(
         let b = f32::cast_from(pb[p * stride_b as usize]);
         let c = f32::cast_from(pc[p * stride_c as usize]);
         let up = f32::cast_from(upstream[i]);
-        let mut da: f32 = 0.0;
-        let mut db: f32 = 0.0;
-        let mut dc: f32 = 0.0;
+        let mut da = 0.0f32;
+        let mut db = 0.0f32;
+        let mut dc = 0.0f32;
         if comptime!(which == 3) {
             let nf = NonFinite { inf, nan };
             let g = entropy_grad_of(a, b, c, nf, kind);
@@ -2675,7 +2675,7 @@ pub(crate) fn pointwise_grad<R: Runtime, E: FloatElem>(
     let bound = params.map(|p| Bound::new(p, batch));
     let (count, dim) = launch_1d(value.client(), n, work_per_element(kind));
     unsafe {
-        pointwise_grad_kernel::launch_unchecked::<E, R>(
+        pointwise_grad_kernel::launch_unchecked::<E>(
             value.client(),
             count,
             dim,
@@ -2733,7 +2733,7 @@ pub(crate) fn param_grad<R: Runtime, E: FloatElem>(
     let bound = params.map(|p| Bound::new(p, batch));
     let (count, dim) = launch_1d(device.client(), n, work_per_element(kind));
     unsafe {
-        param_grad_kernel::launch_unchecked::<E, R>(
+        param_grad_kernel::launch_unchecked::<E>(
             device.client(),
             count,
             dim,

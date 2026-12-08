@@ -16,6 +16,7 @@
 // it, so its initialiser is dead by construction.
 #![allow(missing_docs, unused_assignments)]
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::autograd::Var;
@@ -35,10 +36,10 @@ use super::{Distribution, Support, rng, special};
 
 /// `ln p(x | α) = Σ (αᵢ − 1) ln xᵢ + ln Γ(Σα) − Σ ln Γ(αᵢ)`.
 #[cube(launch_unchecked)]
-fn dirichlet_log_prob_kernel<E: Float + CubeElement>(
-    concentration: &Array<E>,
-    value: &Array<E>,
-    out: &mut Array<E>,
+fn dirichlet_log_prob_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    concentration: &[E],
+    value: &[E],
+    out: &mut [E],
     rows: u32,
     classes: u32,
     param_rows: u32,
@@ -46,9 +47,9 @@ fn dirichlet_log_prob_kernel<E: Float + CubeElement>(
     if ABSOLUTE_POS < rows as usize {
         let base = ABSOLUTE_POS * classes as usize;
         let pbase = (ABSOLUTE_POS % param_rows as usize) * classes as usize;
-        let mut total: f32 = 0.0;
-        let mut acc: f32 = 0.0;
-        let mut i: u32 = 0;
+        let mut total = 0.0f32;
+        let mut acc = 0.0f32;
+        let mut i = 0u32;
         while i < classes {
             let a = f32::cast_from(concentration[pbase + i as usize]);
             total += a;
@@ -62,12 +63,12 @@ fn dirichlet_log_prob_kernel<E: Float + CubeElement>(
 
 /// The adjoint of `dirichlet_log_prob_kernel`, for both operands.
 #[cube(launch_unchecked)]
-fn dirichlet_log_prob_grad_kernel<E: Float + CubeElement>(
-    concentration: &Array<E>,
-    value: &Array<E>,
-    upstream: &Array<E>,
-    grad_conc: &mut Array<E>,
-    grad_value: &mut Array<E>,
+fn dirichlet_log_prob_grad_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    concentration: &[E],
+    value: &[E],
+    upstream: &[E],
+    grad_conc: &mut [E],
+    grad_value: &mut [E],
     rows: u32,
     classes: u32,
     param_rows: u32,
@@ -77,15 +78,15 @@ fn dirichlet_log_prob_grad_kernel<E: Float + CubeElement>(
     if ABSOLUTE_POS < rows as usize {
         let base = ABSOLUTE_POS * classes as usize;
         let pbase = (ABSOLUTE_POS % param_rows as usize) * classes as usize;
-        let mut total: f32 = 0.0;
-        let mut i: u32 = 0;
+        let mut total = 0.0f32;
+        let mut i = 0u32;
         while i < classes {
             total += f32::cast_from(concentration[pbase + i as usize]);
             i += 1u32;
         }
         let psi_total = special::digamma_f32(total);
         let g = f32::cast_from(upstream[ABSOLUTE_POS]);
-        let mut j: u32 = 0;
+        let mut j = 0u32;
         while j < classes {
             let a = f32::cast_from(concentration[pbase + j as usize]);
             let x = f32::cast_from(value[base + j as usize]);
@@ -103,17 +104,17 @@ fn dirichlet_log_prob_grad_kernel<E: Float + CubeElement>(
 
 /// `H(α) = ln B(α) + (α₀ − k) ψ(α₀) − Σ (αᵢ − 1) ψ(αᵢ)`.
 #[cube(launch_unchecked)]
-fn dirichlet_entropy_kernel<E: Float + CubeElement>(
-    concentration: &Array<E>,
-    out: &mut Array<E>,
+fn dirichlet_entropy_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    concentration: &[E],
+    out: &mut [E],
     rows: u32,
     classes: u32,
 ) {
     if ABSOLUTE_POS < rows as usize {
         let base = ABSOLUTE_POS * classes as usize;
-        let mut total: f32 = 0.0;
-        let mut acc: f32 = 0.0;
-        let mut i: u32 = 0;
+        let mut total = 0.0f32;
+        let mut acc = 0.0f32;
+        let mut i = 0u32;
         while i < classes {
             let a = f32::cast_from(concentration[base + i as usize]);
             total += a;
@@ -129,17 +130,17 @@ fn dirichlet_entropy_kernel<E: Float + CubeElement>(
 
 /// The adjoint of `dirichlet_entropy_kernel`: `(α₀ − k)ψ'(α₀) − (αᵢ − 1)ψ'(αᵢ)`.
 #[cube(launch_unchecked)]
-fn dirichlet_entropy_grad_kernel<E: Float + CubeElement>(
-    concentration: &Array<E>,
-    upstream: &Array<E>,
-    out: &mut Array<E>,
+fn dirichlet_entropy_grad_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    concentration: &[E],
+    upstream: &[E],
+    out: &mut [E],
     rows: u32,
     classes: u32,
 ) {
     if ABSOLUTE_POS < rows as usize {
         let base = ABSOLUTE_POS * classes as usize;
-        let mut total: f32 = 0.0;
-        let mut i: u32 = 0;
+        let mut total = 0.0f32;
+        let mut i = 0u32;
         while i < classes {
             total += f32::cast_from(concentration[base + i as usize]);
             i += 1u32;
@@ -147,7 +148,7 @@ fn dirichlet_entropy_grad_kernel<E: Float + CubeElement>(
         let k = f32::cast_from(classes);
         let shared = (total - k) * special::trigamma_f32(total);
         let g = f32::cast_from(upstream[ABSOLUTE_POS]);
-        let mut j: u32 = 0;
+        let mut j = 0u32;
         while j < classes {
             let a = f32::cast_from(concentration[base + j as usize]);
             out[base + j as usize] =
@@ -164,9 +165,9 @@ fn dirichlet_entropy_grad_kernel<E: Float + CubeElement>(
 /// block is chosen from the class index rather than from a counter, independent of
 /// the order the loop happens to run in.
 #[cube(launch_unchecked)]
-fn dirichlet_sample_kernel<E: Float + CubeElement>(
-    concentration: &Array<E>,
-    out: &mut Array<E>,
+fn dirichlet_sample_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    concentration: &[E],
+    out: &mut [E],
     rows: u32,
     classes: u32,
     stride_row: u32,
@@ -185,8 +186,8 @@ fn dirichlet_sample_kernel<E: Float + CubeElement>(
         if index < offset_lo {
             hi += 1u32;
         }
-        let mut total: f32 = 0.0;
-        let mut i: u32 = 0;
+        let mut total = 0.0f32;
+        let mut i = 0u32;
         while i < classes {
             let a = f32::cast_from(concentration[pbase + i as usize]);
             let g = std_gamma_sample(a, index, hi, i * SUB_DRAW, key_lo, key_hi, wide);
@@ -194,7 +195,7 @@ fn dirichlet_sample_kernel<E: Float + CubeElement>(
             total += g;
             i += 1u32;
         }
-        let mut j: u32 = 0;
+        let mut j = 0u32;
         while j < classes {
             out[base + j as usize] = E::cast_from(f32::cast_from(out[base + j as usize]) / total);
             j += 1u32;
@@ -204,26 +205,26 @@ fn dirichlet_sample_kernel<E: Float + CubeElement>(
 
 /// The mean, variance or mode of a Dirichlet, per class.
 #[cube(launch_unchecked)]
-fn dirichlet_moment_kernel<E: Float + CubeElement>(
-    concentration: &Array<E>,
-    out: &mut Array<E>,
+fn dirichlet_moment_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    concentration: &[E],
+    out: &mut [E],
     rows: u32,
     classes: u32,
     #[comptime] which: u32,
 ) {
     if ABSOLUTE_POS < rows as usize {
         let base = ABSOLUTE_POS * classes as usize;
-        let mut total: f32 = 0.0;
-        let mut i: u32 = 0;
+        let mut total = 0.0f32;
+        let mut i = 0u32;
         while i < classes {
             total += f32::cast_from(concentration[base + i as usize]);
             i += 1u32;
         }
         let k = f32::cast_from(classes);
-        let mut j: u32 = 0;
+        let mut j = 0u32;
         while j < classes {
             let a = f32::cast_from(concentration[base + j as usize]);
-            let mut v: f32 = 0.0;
+            let mut v = 0.0f32;
             if comptime!(which == 0) {
                 v = a / total;
             } else if comptime!(which == 1) {
@@ -309,7 +310,7 @@ impl<R: Runtime, E: FloatElem> Dirichlet<R, E> {
         }
         let (count, dim) = launch_1d(conc.client(), rows, self.classes * 2);
         unsafe {
-            dirichlet_moment_kernel::launch_unchecked::<E, R>(
+            dirichlet_moment_kernel::launch_unchecked::<E>(
                 conc.client(),
                 count,
                 dim,
@@ -331,7 +332,7 @@ impl<R: Runtime, E: FloatElem> Dirichlet<R, E> {
         }
         let (count, dim) = launch_1d(conc.client(), rows, self.classes * 200);
         unsafe {
-            dirichlet_sample_kernel::launch_unchecked::<E, R>(
+            dirichlet_sample_kernel::launch_unchecked::<E>(
                 conc.client(),
                 count,
                 dim,
@@ -416,7 +417,7 @@ impl<R: Runtime, E: FloatElem> Distribution<R, E> for Dirichlet<R, E> {
         if rows > 0 {
             let (count, dim) = launch_1d(conc.client(), rows, self.classes * 60);
             unsafe {
-                dirichlet_log_prob_kernel::launch_unchecked::<E, R>(
+                dirichlet_log_prob_kernel::launch_unchecked::<E>(
                     conc.client(),
                     count,
                     dim,
@@ -452,7 +453,7 @@ impl<R: Runtime, E: FloatElem> Distribution<R, E> for Dirichlet<R, E> {
                     if rows > 0 {
                         let (count, dim) = launch_1d(conc.client(), rows, owned.classes * 60);
                         unsafe {
-                            dirichlet_log_prob_grad_kernel::launch_unchecked::<E, R>(
+                            dirichlet_log_prob_grad_kernel::launch_unchecked::<E>(
                                 conc.client(),
                                 count,
                                 dim,
@@ -498,7 +499,7 @@ impl<R: Runtime, E: FloatElem> Distribution<R, E> for Dirichlet<R, E> {
         if rows > 0 {
             let (count, dim) = launch_1d(conc.client(), rows, self.classes * 80);
             unsafe {
-                dirichlet_entropy_kernel::launch_unchecked::<E, R>(
+                dirichlet_entropy_kernel::launch_unchecked::<E>(
                     conc.client(),
                     count,
                     dim,
@@ -518,7 +519,7 @@ impl<R: Runtime, E: FloatElem> Distribution<R, E> for Dirichlet<R, E> {
                 if rows > 0 {
                     let (count, dim) = launch_1d(conc.client(), rows, owned.classes * 80);
                     unsafe {
-                        dirichlet_entropy_grad_kernel::launch_unchecked::<E, R>(
+                        dirichlet_entropy_grad_kernel::launch_unchecked::<E>(
                             conc.client(),
                             count,
                             dim,
@@ -745,8 +746,8 @@ impl<R: Runtime, E: FloatElem> RelaxedOneHotCategorical<R, E> {
 
 /// `−ln(−ln u)` for every element, drawn from the counter-based generator.
 #[cube(launch_unchecked)]
-fn gumbel_noise_kernel<E: Float + CubeElement>(
-    out: &mut Array<E>,
+fn gumbel_noise_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    out: &mut [E],
     n: u32,
     key_lo: u32,
     key_hi: u32,
@@ -782,7 +783,7 @@ pub fn gumbel_noise<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(device.client(), n, 40);
     unsafe {
-        gumbel_noise_kernel::launch_unchecked::<E, R>(
+        gumbel_noise_kernel::launch_unchecked::<E>(
             device.client(),
             count,
             dim,
@@ -931,9 +932,9 @@ impl<R: Runtime, E: FloatElem> Multinomial<R, E> {
 
 /// `k` conditional binomials along a row.
 #[cube(launch_unchecked)]
-fn multinomial_sample_kernel<E: Float + CubeElement>(
-    logits: &Array<E>,
-    out: &mut Array<E>,
+fn multinomial_sample_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    logits: &[E],
+    out: &mut [E],
     rows: u32,
     classes: u32,
     total: f32,
@@ -954,7 +955,7 @@ fn multinomial_sample_kernel<E: Float + CubeElement>(
         // The row's normaliser, so each conditional probability is a ratio of
         // exponentials that never leaves the log domain until it has to.
         let mut top = f32::cast_from(logits[base]);
-        let mut i: u32 = 1;
+        let mut i = 1u32;
         while i < classes {
             let v = f32::cast_from(logits[base + i as usize]);
             let mut next = top;
@@ -964,18 +965,18 @@ fn multinomial_sample_kernel<E: Float + CubeElement>(
             top = next;
             i += 1u32;
         }
-        let mut remaining_mass: f32 = 0.0;
-        let mut j: u32 = 0;
+        let mut remaining_mass = 0.0f32;
+        let mut j = 0u32;
         while j < classes {
             remaining_mass += f32::exp(f32::cast_from(logits[base + j as usize]) - top);
             j += 1u32;
         }
 
         let mut left = total;
-        let mut c: u32 = 0;
+        let mut c = 0u32;
         while c < classes {
             let w = f32::exp(f32::cast_from(logits[base + c as usize]) - top);
-            let mut drawn: f32 = 0.0;
+            let mut drawn = 0.0f32;
             if left > 0.0f32 {
                 if c + 1u32 == classes {
                     drawn = left;
@@ -1005,10 +1006,10 @@ fn multinomial_sample_kernel<E: Float + CubeElement>(
 
 /// `ln n! − Σ ln xᵢ! + Σ xᵢ ln pᵢ`.
 #[cube(launch_unchecked)]
-fn multinomial_log_prob_kernel<E: Float + CubeElement>(
-    logits: &Array<E>,
-    value: &Array<E>,
-    out: &mut Array<E>,
+fn multinomial_log_prob_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    logits: &[E],
+    value: &[E],
+    out: &mut [E],
     rows: u32,
     classes: u32,
     total: f32,
@@ -1016,7 +1017,7 @@ fn multinomial_log_prob_kernel<E: Float + CubeElement>(
     if ABSOLUTE_POS < rows as usize {
         let base = ABSOLUTE_POS * classes as usize;
         let mut top = f32::cast_from(logits[base]);
-        let mut i: u32 = 1;
+        let mut i = 1u32;
         while i < classes {
             let v = f32::cast_from(logits[base + i as usize]);
             let mut next = top;
@@ -1026,15 +1027,15 @@ fn multinomial_log_prob_kernel<E: Float + CubeElement>(
             top = next;
             i += 1u32;
         }
-        let mut sum: f32 = 0.0;
-        let mut j: u32 = 0;
+        let mut sum = 0.0f32;
+        let mut j = 0u32;
         while j < classes {
             sum += f32::exp(f32::cast_from(logits[base + j as usize]) - top);
             j += 1u32;
         }
         let lse = top + f32::ln(sum);
         let mut acc = special::lgamma_f32(total + 1.0f32);
-        let mut c: u32 = 0;
+        let mut c = 0u32;
         while c < classes {
             let x = f32::cast_from(value[base + c as usize]);
             acc += x * (f32::cast_from(logits[base + c as usize]) - lse)
@@ -1071,7 +1072,7 @@ impl<R: Runtime, E: FloatElem> Distribution<R, E> for Multinomial<R, E> {
         }
         let (count, dim) = launch_1d(logits.client(), rows, self.inner.classes() * 200);
         unsafe {
-            multinomial_sample_kernel::launch_unchecked::<E, R>(
+            multinomial_sample_kernel::launch_unchecked::<E>(
                 logits.client(),
                 count,
                 dim,
@@ -1118,7 +1119,7 @@ impl<R: Runtime, E: FloatElem> Distribution<R, E> for Multinomial<R, E> {
         if rows > 0 {
             let (count, dim) = launch_1d(logits.client(), rows, self.inner.classes() * 60);
             unsafe {
-                multinomial_log_prob_kernel::launch_unchecked::<E, R>(
+                multinomial_log_prob_kernel::launch_unchecked::<E>(
                     logits.client(),
                     count,
                     dim,

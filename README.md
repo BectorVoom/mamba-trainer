@@ -759,12 +759,11 @@ either has drifted. On top of that:
   `rows_are_independent_of_the_batch_they_are_in` pin the property the counter-based
   design exists for: element *i* is the same draw in a batch of seven and a batch of
   four thousand.
-* `libm_primitives_agree_with_the_host` is where the claim stops. `exp`, `ln`, `sin`
-  and `tan` are library calls, and a backend whose library differs from the host's in
-  the last bit will differ. That test measures it and names the culprit, so a failure
-  on some future backend reads as "this device's `exp` is one ulp out" rather than as
-  an unexplained mismatch four layers up. On the CPU runtime — the reference backend
-  — all of them agree, so bit-exactness holds end to end.
+* `libm_primitives_agree_with_the_host` checks library calls and floating-point
+  contraction. CubeCL 0.11 can fuse a multiply and an add or subtract, which
+  changes rounding even when the CPU runtime and host use the same libm. The
+  suite requires exact results when the arithmetic probe agrees and applies
+  numerical tolerances where it differs.
 
 Correctness is a separate question from agreement, and gets separate tests.
 `tests/golden/distributions.py` transcribes every density from the standard
@@ -971,6 +970,8 @@ compiled artifact: `maturin develop --release --no-default-features --features c
 
 ## Running it
 
+Building from source requires Rust 1.95 or later.
+
 ```bash
 cargo test                                     # 165 tests, ~4 min (the matmul tuner is most of it)
 cargo run --release --example train_lm         # train, evaluate, generate, checkpoint
@@ -1047,7 +1048,7 @@ architecture exists for, and it is measured rather than asserted.
 | `hip` | AMD ROCm | full suite passes (ROCm 7.1, gfx1151) |
 | `cuda` | NVIDIA | builds; no NVIDIA device here — run [`notebooks/mamba3_cuda_colab.ipynb`](notebooks/mamba3_cuda_colab.ipynb) on a Colab GPU for the on-device suite |
 
-The four runnable configurations agree, and not only to a tolerance: `train_lm`
+In the CubeCL 0.10 measurements, `train_lm`
 reaches the same 97.7% held-out accuracy and emits the same greedy continuation on
 the CPU, on WGSL, on SPIR-V and on ROCm, and `vs_transformer` reports the same
 losses to four decimal places on all of them. Weight initialisation is seeded on the
@@ -1056,15 +1057,16 @@ host, so the only way the numbers could drift is a kernel disagreeing.
 Every kernel is JIT-compiled on first use, so the *first* forward pass of a process
 pays for it. This crate generates a lot of kernels — one per op, times each vector
 width the device supports — and on ROCm that came to **7.4 s** before the first
-token. CubeCL can persist compiled binaries to disk, but not by default; the
-`cubecl.toml` in the repository root turns it on:
+token. To persist compiled binaries for a benchmark, edit the repository’s
+`cubecl.toml`:
 
 ```toml
 [compilation]
-cache = "target"
+cache = true
 ```
 
-Every run after the first then starts from the cache. On ROCm:
+Subsequent runs can reuse the active environment’s compilation cache. The
+following ROCm timings were measured before the CubeCL 0.11 upgrade:
 
 | | cold | warm |
 |---|---|---|

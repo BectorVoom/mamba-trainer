@@ -16,7 +16,7 @@
 
 use std::path::Path;
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 use serde_json::{Map, Value, json};
 
 use crate::backend::Device;

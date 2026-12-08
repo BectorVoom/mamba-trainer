@@ -4,7 +4,7 @@
 //! ------------
 //! * Tensors are **always C-contiguous**. Views that would introduce non-unit
 //!   strides (`permute`, `slice`, ...) materialise a new buffer. This keeps every
-//!   kernel in the crate a flat `Array<E>` kernel, which is what makes the
+//!   kernel in the crate a flat slice kernel, which is what makes the
 //!   backend surface small enough to port to a new runtime in an afternoon.
 //! * [`Tensor::clone`] is an **alias**, not a copy: the underlying CubeCL handle is
 //!   reference counted. No operation ever mutates its inputs, so aliasing is safe.
@@ -12,6 +12,7 @@
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::{Device, FloatElem};
 use crate::error::{Error, Result};
@@ -271,15 +272,19 @@ impl<R: Runtime, E: FloatElem> Tensor<R, E> {
 
     /// [`Tensor::to_data`], returning a failed launch as an error.
     pub fn try_to_data(&self) -> Result<Vec<E>> {
-        crate::backend::check_launches(&self.device)?;
         // An empty buffer has nothing to read, and the zero-length slice a read
         // returns is not aligned for `E`, which `from_bytes` refuses by panicking.
         if self.shape.num_elements() == 0 {
             return Ok(Vec::new());
         }
-        crate::backend::count_read();
-        let bytes = crate::backend::read_handle(&self.device, &self.handle);
+        let bytes = crate::backend::read_handle(&self.device, &self.handle)?;
         Ok(E::from_bytes(&bytes)[..self.shape.num_elements()].to_vec())
+    }
+
+    /// Wait for queued work and report any failure that prevented this buffer from being written.
+    pub fn try_synchronize(&self) -> Result<()> {
+        cubecl::future::block_on(self.client().sync_buffers([&self.handle]))
+            .map_err(crate::backend::launch_error)
     }
 
     /// [`Tensor::to_f32`], returning a failed launch as an error.
@@ -323,14 +328,14 @@ impl<R: Runtime, E: FloatElem> Tensor<R, E> {
     }
 
     /// The compute client for this tensor's device.
-    pub fn client(&self) -> &ComputeClient<R> {
+    pub fn client(&self) -> &Client {
         self.device.client()
     }
 
     /// Kernel argument for this buffer.
     ///
-    /// The length is always in scalar elements, even for a kernel that reads the
-    /// buffer as `Array<Vector<E, N>>`: CubeCL divides by the vector width itself.
+    /// CubeCL derives the kernel slice length from the bound buffer’s byte size
+    /// and the element type declared in the kernel, including vector width.
     ///
     /// Public so that a caller can bind a tensor into a kernel of its own — which
     /// is what [`crate::rl::Collector::collect_with`] exists for, and it would be
@@ -341,8 +346,8 @@ impl<R: Runtime, E: FloatElem> Tensor<R, E> {
     /// The returned argument borrows the buffer for the duration of the launch, and
     /// the launch is `unsafe` for the usual CubeCL reason: nothing checks that the
     /// kernel binding it reads the buffer as `E`, or that it stays in bounds.
-    pub fn arg(&self) -> ArrayArg<R> {
-        unsafe { ArrayArg::from_raw_parts(self.handle.clone(), self.len()) }
+    pub fn arg(&self) -> BufferArg {
+        unsafe { BufferArg::from_raw_parts(self.handle.clone(), self.len()) }
     }
 
     /// Reinterpret the buffer with a new shape of the same element count.

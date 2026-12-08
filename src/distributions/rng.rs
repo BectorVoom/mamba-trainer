@@ -147,7 +147,7 @@ pub fn mulhi_wide(a: u32, b: u32) -> u32 {
 /// performance choice and a draw does not depend on which way it was taken.
 #[cube]
 pub fn mulhi(a: u32, b: u32, #[comptime] wide: bool) -> u32 {
-    let mut out: u32 = 0;
+    let mut out = 0u32;
     if comptime!(wide) {
         out = mulhi_wide(a, b);
     } else {
@@ -162,16 +162,16 @@ pub fn mulhi(a: u32, b: u32, #[comptime] wide: bool) -> u32 {
 /// Queried rather than assumed: a wgpu backend on Vulkan may well have `Int64` while
 /// the same backend on WebGPU proper does not, and the answer belongs to the device
 /// and not to the build.
-pub fn wide_multiply<R: Runtime>(client: &ComputeClient<R>) -> bool {
+pub fn wide_multiply(client: &Client) -> bool {
     use cubecl::ir::features::TypeUsage;
-    use cubecl::ir::{ElemType, StorageType, UIntKind};
+    use cubecl::ir::{ElemType, UIntKind};
 
     client
         .properties()
         .features
         .types
-        .storage
-        .get(&StorageType::Scalar(ElemType::UInt(UIntKind::U64)))
+        .elem
+        .get(&ElemType::UInt(UIntKind::U64))
         .is_some_and(|usage| usage.contains(TypeUsage::Arithmetic))
 }
 

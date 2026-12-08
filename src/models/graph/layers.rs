@@ -5,7 +5,7 @@
 //! [`crate::tensor::ops::graph`]; both layers return their **branch** only —
 //! the residual sum belongs to the model.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::{DType, Device, FloatElem};

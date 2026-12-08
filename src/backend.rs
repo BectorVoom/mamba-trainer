@@ -3,7 +3,7 @@
 //! The crate is generic over two axes:
 //!
 //! * `R: Runtime` — a CubeCL runtime (CPU, wgpu, CUDA, HIP). Everything above the
-//!   kernel layer only ever touches [`cubecl::prelude::Runtime`], so adding a backend is a
+//!   kernel layer only ever touches [`cubecl_runtime::runtime::Runtime`], so adding a backend is a
 //!   feature flag, not a code change.
 //! * `E: FloatElem` — the storage/compute element type. `f32` today, `f16`/`bf16`
 //!   are wired for mixed-precision experiments.
@@ -13,6 +13,7 @@
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
+use cubecl_runtime::runtime::Runtime;
 
 /// Numeric kind of a tensor's elements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -49,7 +50,9 @@ impl DType {
 /// Implemented for `f32`, `half::f16` and `half::bf16`. Host-side reductions
 /// (loss accumulation, optimizer statistics) always go through `f32` so that
 /// low-precision storage types stay numerically sane.
-pub trait FloatElem: Float + CubeElement + Send + Sync + 'static {
+pub trait FloatElem:
+    Float + CubeElement + LaunchArg<RuntimeArg = Self> + Send + Sync + 'static
+{
     /// The corresponding [`DType`].
     const DTYPE: DType;
 
@@ -117,7 +120,7 @@ impl FloatElem for half::bf16 {
 /// Cloning is cheap: the client is internally reference counted.
 pub struct Device<R: Runtime> {
     device: R::Device,
-    client: ComputeClient<R>,
+    client: Client,
     /// Identity shared by this handle's clones; see [`Device::id`].
     id: usize,
     /// Held by this handle and its clones (every tensor keeps one): when the
@@ -166,12 +169,10 @@ impl<R: Runtime> Device<R> {
     /// list every GPU, wgpu its discrete adapters, the CPU runtime one device.
     /// Falls back to the runtime's default device when the driver lists none
     /// (wgpu on a machine whose only GPU is integrated).
-    ///
-    /// Asking opens the default device's client, which every runtime needs to
-    /// answer.
+
     pub fn enumerate() -> Vec<R::Device> {
-        use cubecl::device::Device as _;
-        let ids = R::client(&R::Device::default()).enumerate_all_devices();
+        use cubecl_common::device::Device as _;
+        let ids = R::enumerate_all_devices();
         if ids.is_empty() {
             return vec![R::Device::default()];
         }
@@ -215,38 +216,28 @@ impl<R: Runtime> Device<R> {
     }
 
     /// The compute client used to allocate buffers and launch kernels.
-    pub fn client(&self) -> &ComputeClient<R> {
+    pub fn client(&self) -> &Client {
         &self.client
     }
 
     /// Backend name, e.g. `"cpu"` or `"wgpu"`.
     pub fn name(&self) -> &'static str {
-        R::name(&self.client)
+        self.client.name()
     }
 
-    /// Block until every queued kernel has completed.
+    /// Wait for queued work on this device’s current stream.
     ///
-    /// # Panics
-    ///
-    /// If the runtime reports a failed launch — see [`check_launches`]. Syncing
-    /// consumes the runtime's record of the failure, so discarding it here would
-    /// hide it from every later check; [`Device::try_synchronize`] returns it
-    /// instead.
+    /// Panics if the runtime reports a device fault. Check a specific output
+    /// with [`crate::tensor::Tensor::try_synchronize`] for its launch errors.
     pub fn synchronize(&self) {
         if let Err(err) = self.try_synchronize() {
             panic!("{err}");
         }
     }
 
-    /// [`Device::synchronize`], returning a failed launch as an error.
+    /// [`Device::synchronize`], returning a device fault as an error.
     ///
-    /// This is the single place that performs *and* records a crate-level
-    /// synchronisation: the [`synchronize_count`] increment lives here, on the
-    /// actual drain-the-device operation, rather than as independent
-    /// bookkeeping in a wrapper. Deleting the sync from a caller therefore
-    /// removes its count with it, which is what the span-counter test pins
-    /// (finding A3). Every attempt is counted, including one that surfaces a
-    /// parked launch failure as `Err`.
+    /// Each attempt increments [`synchronize_count`].
     pub fn try_synchronize(&self) -> crate::error::Result<()> {
         SYNCHRONIZE_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         cubecl::future::block_on(self.client.sync()).map_err(launch_error)
@@ -265,7 +256,7 @@ impl<R: Runtime> Device<R> {
 /// `f32` is always supported; it is what every backend computes in.
 pub fn supports_dtype<R: Runtime>(device: &Device<R>, dtype: DType) -> bool {
     use cubecl::features::TypeUsage;
-    use cubecl::ir::{ElemType, FloatKind, StorageType};
+    use cubecl::ir::{ElemType, FloatKind};
 
     let kind = match dtype {
         DType::F32 => return true,
@@ -276,7 +267,7 @@ pub fn supports_dtype<R: Runtime>(device: &Device<R>, dtype: DType) -> bool {
     device
         .client()
         .properties()
-        .type_usage(StorageType::Scalar(ElemType::Float(kind)))
+        .type_usage(ElemType::Float(kind))
         .is_superset(needed)
 }
 
@@ -339,7 +330,10 @@ pub const SYNC_WALL_TIMER: &str = "SynchronizedHostWallClock";
 /// once, adds no kernel launch, and performs no device read beyond the
 /// synchronisation, so a span around a call observes exactly that call's
 /// counters. Nested spans are supported (each span synchronises in turn).
-pub fn sync_span<R: Runtime, O>(device: &Device<R>, body: impl FnOnce() -> O) -> (O, std::time::Duration) {
+pub fn sync_span<R: Runtime, O>(
+    device: &Device<R>,
+    body: impl FnOnce() -> O,
+) -> (O, std::time::Duration) {
     let started = std::time::Instant::now();
     let out = body();
     counted_synchronize(device);
@@ -355,8 +349,7 @@ pub fn sync_span<R: Runtime, O>(device: &Device<R>, body: impl FnOnce() -> O) ->
 /// stops synchronising stops counting, which a value-based completion test
 /// cannot observe on the CPU runtime (every read blocks there, so a later
 /// read would mask the missing boundary sync).
-static SYNCHRONIZE_COUNT: core::sync::atomic::AtomicUsize =
-    core::sync::atomic::AtomicUsize::new(0);
+static SYNCHRONIZE_COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 /// Synchronisations through [`counted_synchronize`] so far.
 pub fn synchronize_count() -> usize {
@@ -380,8 +373,7 @@ fn counted_synchronize<R: Runtime>(device: &Device<R>) {
 }
 
 /// Source of [`Profiler`]/slot session identities (finding 3).
-static NEXT_SESSION_ID: core::sync::atomic::AtomicU64 =
-    core::sync::atomic::AtomicU64::new(1);
+static NEXT_SESSION_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
 
 thread_local! {
     /// Runner-thread session state for [`profile_session`]: `Some` while a
@@ -417,7 +409,8 @@ thread_local! {
 /// silently profile the inner state (same type) nor destroy it through a
 /// failing downcast (different type).
 pub struct Profiler<R: Runtime> {
-    client: ComputeClient<R>,
+    runtime: core::marker::PhantomData<R>,
+    client: Client,
     session: u64,
 }
 
@@ -429,6 +422,7 @@ impl<R: Runtime> Clone for Profiler<R> {
         Self {
             client: self.client.clone(),
             session: self.session,
+            runtime: core::marker::PhantomData,
         }
     }
 }
@@ -474,7 +468,10 @@ impl<R: Runtime> Profiler<R> {
     /// of another type, or a panic inside `f` (caught here) all return `Err`
     /// and leave whatever occupied the slot in place. A restored state means
     /// the next span works and sees the state.
-    pub fn with_state<S: 'static, T>(&self, f: impl FnOnce(&mut S) -> T) -> crate::error::Result<T> {
+    pub fn with_state<S: 'static, T>(
+        &self,
+        f: impl FnOnce(&mut S) -> T,
+    ) -> crate::error::Result<T> {
         let staged: Box<S> = PROFILE_SLOT.with(|slot| {
             let slot_ref = slot.borrow();
             let Some((id, _)) = slot_ref.as_ref() else {
@@ -674,8 +671,14 @@ impl<R: Runtime> Profiler<R> {
         Ok((
             outcome,
             SpanTiming {
-                ms: ticks.duration().as_secs_f64() * 1000.0,
-                timer,
+                ms: ticks
+                    .as_ref()
+                    .map_or(0.0, |ticks| ticks.duration().as_secs_f64() * 1000.0),
+                timer: if ticks.is_some() {
+                    timer
+                } else {
+                    "Unavailable"
+                },
             },
         ))
     }
@@ -762,6 +765,7 @@ pub fn profile_session<R: Runtime, S: 'static, O: Send + 'static>(
                 *slot.borrow_mut() = Some((session, Box::new(build())));
             });
             let profiler = Profiler {
+                runtime: core::marker::PhantomData,
                 client: client.clone(),
                 session,
             };
@@ -778,81 +782,47 @@ pub fn profile_session<R: Runtime, S: 'static, O: Send + 'static>(
         .map_err(launch_error)
 }
 
-/// Fail if a kernel launched from this thread could not run.
+/// Submit queued work on the current CubeCL stream.
 ///
-/// CubeCL launches are fire-and-forget: `launch_unchecked` returns nothing. When a
-/// kernel's shader fails to compile — on wgpu, a WGSL module the validator rejects,
-/// such as one spelling an infinite float literal — the runtime does not dispatch
-/// it and parks the error on the launching thread's stream. The output buffer
-/// keeps whatever it held, typically zeros, and a later read returns those zeros
-/// without complaint, because reads do not look at the parked errors. Only a
-/// flush that asks for them does, which is what this is.
-///
-/// Every host read in this crate ([`crate::tensor::Tensor::try_to_data`] and its
-/// relatives) and every synchronisation point calls it first, so a broken kernel
-/// surfaces as an error at the next place a value is observed instead of as a
-/// silently wrong number. It does not read device memory: on wgpu it submits the
-/// queued command buffer, the same work the following read would have done.
-///
-/// Errors are recorded per stream, and a stream is per thread. A kernel launched
-/// on another thread is reported by a check on that thread.
+/// CubeCL reports failed launches on the buffers they would have written.
+/// Read those buffers or call `Tensor::try_synchronize` to check their results.
 pub fn check_launches<R: Runtime>(device: &Device<R>) -> crate::error::Result<()> {
     device.client().flush().map_err(launch_error)
 }
 
-/// Read a buffer back to the host, from whichever thread.
-///
-/// The read runs under the stream that allocated the buffer rather than the
-/// calling thread's. CubeCL 0.10's CPU server looks a read's memory up in the
-/// *caller's* stream (`cubecl-cpu` `compute/server.rs`, `read`:
-/// `self.scheduler.stream(&stream_id)` where the wgpu server uses
-/// `desc.handle.stream`), so a buffer allocated on one thread and read on another
-/// panicked with "Memory slice N doesn't exist" — which is what happened to an
-/// environment on a [`crate::rl::ParallelEnvs`] worker that read its actions, or
-/// saved its state. Callers flush their own stream first
-/// ([`check_launches`]), so work this thread queued against the buffer has run.
-pub(crate) fn read_handle<R: Runtime>(device: &Device<R>, handle: &Handle) -> cubecl::bytes::Bytes {
-    let client = device.client();
-    let bytes = handle
-        .stream
-        .executes(|| client.read_one_unchecked(handle.clone()));
+/// Read a buffer and report failures from its producer, including across streams.
+pub(crate) fn read_handle<R: Runtime>(
+    device: &Device<R>,
+    handle: &Handle,
+) -> crate::error::Result<cubecl::bytes::Bytes> {
+    count_read();
+    let bytes = device
+        .client()
+        .read_one(handle.clone())
+        .map_err(launch_error)?;
     count_runtime_read(bytes.len());
-    bytes
+    Ok(bytes)
 }
 
-/// Read several buffers back to the host under one synchronisation, counting it.
-///
-/// On wgpu every read is a queue submit, a staging map and a blocking poll for
-/// the map's callback, and that wait is paid per read rather than per byte —
-/// about 1.4 ms on Metal for a 128-byte buffer, the same for three buffers read
-/// together (`examples/bench_host_read.rs`). One `client.read` of every handle
-/// pays it once.
-///
-/// Handles allocated on different streams cannot share that read, for the reason
-/// [`read_handle`] gives, so they fall back to one read each. Callers flush their
-/// own stream first ([`check_launches`]).
+/// Read several buffers back to the host with one CubeCL call.
 pub(crate) fn read_handles<R: Runtime>(
     device: &Device<R>,
     handles: Vec<Handle>,
-) -> Vec<cubecl::bytes::Bytes> {
-    let Some(stream) = handles.first().map(|handle| handle.stream) else {
-        return Vec::new();
-    };
-    if handles.iter().all(|handle| handle.stream == stream) {
-        count_read();
-        let client = device.client();
-        let out = stream.executes(|| client.read(handles));
-        count_runtime_read(out.iter().map(|b| b.len()).sum());
-        out
-    } else {
-        handles
-            .iter()
-            .map(|handle| {
-                count_read();
-                read_handle(device, handle)
-            })
-            .collect()
+) -> crate::error::Result<Vec<cubecl::bytes::Bytes>> {
+    if handles.is_empty() {
+        return Ok(Vec::new());
     }
+    count_read();
+    let bytes = device.client().read(handles).map_err(launch_error)?;
+    count_runtime_read(bytes.iter().map(|b| b.len()).sum());
+    Ok(bytes)
+}
+
+pub(crate) fn check_buffers<'a, R: Runtime>(
+    device: &Device<R>,
+    handles: impl IntoIterator<Item = &'a Handle>,
+) -> crate::error::Result<()> {
+    device.client().check(handles).map_err(launch_error)
 }
 
 /// A runtime failure as a crate error, keeping the part a caller can act on.
@@ -860,29 +830,14 @@ pub(crate) fn read_handles<R: Runtime>(
 /// CubeCL's own `Display` for a failed launch nests every error inside an
 /// "invalid state" wrapper and appends a backtrace to each; the reasons — which
 /// name the kernel and quote the compiler — are what is worth reporting.
-fn launch_error(err: cubecl::server::ServerError) -> crate::error::Error {
+pub(crate) fn launch_error(err: cubecl::server::ServerError) -> crate::error::Error {
     use cubecl::server::{LaunchError, ServerError};
 
     fn reason(err: &ServerError) -> String {
         match err {
-            ServerError::ServerUnhealthy { errors, .. } => {
-                // A kernel that fails to compile fails at every launch, and each
-                // launch parks its own copy of the same error.
-                let mut distinct: Vec<(String, usize)> = Vec::new();
-                for text in errors.iter().map(reason) {
-                    match distinct.iter_mut().find(|(seen, _)| *seen == text) {
-                        Some((_, count)) => *count += 1,
-                        None => distinct.push((text, 1)),
-                    }
-                }
-                distinct
-                    .into_iter()
-                    .map(|(text, count)| match count {
-                        1 => text,
-                        n => format!("{text} (reported by {n} launches)"),
-                    })
-                    .collect::<Vec<_>>()
-                    .join("; ")
+            ServerError::Unwritten { root, .. } => reason(root),
+            ServerError::Several { errors, .. } => {
+                errors.iter().map(reason).collect::<Vec<_>>().join("\n")
             }
             ServerError::Launch(LaunchError::CompilationError(
                 cubecl::CompilationError::Generic { reason, .. }
@@ -986,23 +941,17 @@ pub fn default_kernel_cache() {
             break;
         }
     }
-    let mut storage = CubeClRuntimeConfig::storage().lock();
-    if storage.is_some() {
-        return;
-    }
     let Some(root) = std::env::var_os("XDG_CACHE_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
     else {
         return;
     };
-    let mut config = CubeClRuntimeConfig::default().override_from_env();
-    if config.compilation.cache.is_none() {
-        config.compilation.cache = Some(CacheConfig::File(
-            root.join("mamba3").join("kernels").join(env!("MAMBA3_SRC_HASH")),
-        ));
-    }
-    *storage = Some(std::sync::Arc::new(config));
+    let mut config = CubeClRuntimeConfig::default();
+    config.compilation.cache = true;
+    config.environment.path = CacheConfig::Directory(root.join("mamba3").join("kernels"));
+    config.environment.name = env!("MAMBA3_SRC_HASH").to_owned();
+    CubeClRuntimeConfig::try_set(config.override_from_env());
 }
 
 /// Per-call-site launch tally, when one has been started.
@@ -1089,13 +1038,7 @@ pub fn tally_op_scope(op: &'static str) -> TallyScope {
 }
 
 fn tally_label_top() -> String {
-    TALLY_LABELS.with(|s| {
-        s.borrow()
-            .last()
-            .copied()
-            .unwrap_or("-")
-            .to_string()
-    })
+    TALLY_LABELS.with(|s| s.borrow().last().copied().unwrap_or("-").to_string())
 }
 
 fn tally_op_top(file: &'static str) -> String {
@@ -1107,7 +1050,11 @@ fn tally_op_top(file: &'static str) -> String {
             .unwrap_or_else(|| {
                 // Fall back to the helper's file stem so the op field is never
                 // empty even where a public op has not been named yet.
-                file.rsplit('/').next().unwrap_or(file).trim_end_matches(".rs").to_string()
+                file.rsplit('/')
+                    .next()
+                    .unwrap_or(file)
+                    .trim_end_matches(".rs")
+                    .to_string()
             })
     })
 }
@@ -1130,7 +1077,12 @@ pub struct TallyRow {
 pub fn launch_tally() -> Vec<(String, usize)> {
     launch_tally_detailed()
         .into_iter()
-        .map(|row| (format!("{} / {} / {}", row.label, row.op, row.site), row.count))
+        .map(|row| {
+            (
+                format!("{} / {} / {}", row.label, row.op, row.site),
+                row.count,
+            )
+        })
         .collect()
 }
 
@@ -1154,9 +1106,9 @@ pub fn launch_tally_detailed() -> Vec<TallyRow> {
     // Ties broken by name so a printed tally is stable run to run, which is the
     // whole point of counting launches rather than timing them.
     rows.sort_by(|a, b| {
-        b.count.cmp(&a.count).then_with(|| {
-            (&a.label, &a.op, &a.site).cmp(&(&b.label, &b.op, &b.site))
-        })
+        b.count
+            .cmp(&a.count)
+            .then_with(|| (&a.label, &a.op, &a.site).cmp(&(&b.label, &b.op, &b.site)))
     });
     rows
 }
@@ -1210,11 +1162,10 @@ pub fn launch_time_tally() -> Vec<(String, f64)> {
     let Some(t) = guard.as_ref() else {
         return Vec::new();
     };
-    let mut rows: Vec<(String, f64)> = t
-        .ms
-        .iter()
-        .map(|((label, op, file, line), ms)| (format!("{label} / {op} / {file}:{line}"), *ms))
-        .collect();
+    let mut rows: Vec<(String, f64)> =
+        t.ms.iter()
+            .map(|((label, op, file, line), ms)| (format!("{label} / {op} / {file}:{line}"), *ms))
+            .collect();
     rows.sort_by(|a, b| b.1.total_cmp(&a.1));
     rows
 }
@@ -1395,7 +1346,11 @@ pub struct MemorySnapshot {
 
 /// [`MemorySnapshot`] for `device`, or `None` when the runtime stays silent.
 pub fn memory_snapshot<R: Runtime>(device: &Device<R>) -> Option<MemorySnapshot> {
-    device.client().memory_usage().ok().map(|u| MemorySnapshot {
+    let u = device
+        .client()
+        .memory_report(cubecl::MemoryScope::CurrentStream)
+        .usage();
+    Some(MemorySnapshot {
         allocations: u.number_allocs,
         bytes_in_use: u.bytes_in_use,
         bytes_reserved: u.bytes_reserved,
@@ -1505,7 +1460,8 @@ pub(crate) fn note_live_clone(bytes: usize) {
 
 #[inline]
 fn note_live_add(bytes: usize) {
-    let now = LIVE_BYTES.fetch_add(bytes as u64, core::sync::atomic::Ordering::Relaxed) + bytes as u64;
+    let now =
+        LIVE_BYTES.fetch_add(bytes as u64, core::sync::atomic::Ordering::Relaxed) + bytes as u64;
     if now > LIVE_HIGH.load(core::sync::atomic::Ordering::Relaxed) {
         LIVE_HIGH.fetch_max(now, core::sync::atomic::Ordering::Relaxed);
     }
@@ -1802,11 +1758,7 @@ pub fn clear_meta_cache() {
 ///
 /// Returns `None` on a runtime that does not report memory.
 pub fn reserved_bytes<R: Runtime>(device: &Device<R>) -> Option<u64> {
-    device
-        .client()
-        .memory_usage()
-        .ok()
-        .map(|u| u.bytes_reserved)
+    memory_snapshot(device).map(|usage| usage.bytes_reserved)
 }
 
 /// Record a launch whose geometry did not come from [`launch_1d`].
@@ -1833,8 +1785,8 @@ pub(crate) fn count_launch() {
 ///   overhead until the kernel has enough work to amortise them, so the width grows
 ///   with the total work and stops at the core count.
 #[track_caller]
-pub(crate) fn launch_1d<R: Runtime>(
-    client: &ComputeClient<R>,
+pub(crate) fn launch_1d(
+    client: &Client,
     lanes: usize,
     work_per_lane: usize,
 ) -> (CubeCount, CubeDim) {
@@ -1855,7 +1807,7 @@ pub(crate) fn launch_1d<R: Runtime>(
 
 /// Worker threads a CPU-like runtime should get for `lanes` lanes of
 /// `work_per_lane` element operations each; see [`WORK_PER_CPU_UNIT`].
-fn cpu_units<R: Runtime>(client: &ComputeClient<R>, lanes: usize, work_per_lane: usize) -> u32 {
+fn cpu_units(client: &Client, lanes: usize, work_per_lane: usize) -> u32 {
     let cores = client
         .properties()
         .hardware
@@ -1885,8 +1837,8 @@ fn cpu_units<R: Runtime>(client: &ComputeClient<R>, lanes: usize, work_per_lane:
 ///
 /// Returns the geometry and the span.
 #[track_caller]
-pub(crate) fn launch_1d_spans<R: Runtime>(
-    client: &ComputeClient<R>,
+pub(crate) fn launch_1d_spans(
+    client: &Client,
     lanes: usize,
     work_per_lane: usize,
 ) -> (CubeCount, CubeDim, usize) {
@@ -1916,10 +1868,7 @@ pub(crate) fn launch_1d_spans<R: Runtime>(
 /// elements, which is what lets one unit issue a full SIMD load instead of a scalar
 /// one. A width of `1` means "no vectorisation" and the scalar kernel is used. The
 /// count must divide exactly: a partial trailing vector would read past the buffer.
-pub(crate) fn line_size_for<R: Runtime, E: FloatElem>(
-    client: &ComputeClient<R>,
-    num_elems: usize,
-) -> usize {
+pub(crate) fn line_size_for<E: FloatElem>(client: &Client, num_elems: usize) -> usize {
     if num_elems == 0 {
         return 1;
     }
@@ -2101,7 +2050,7 @@ struct ScratchEntry {
     /// The stream the buffer was allocated on (`Handle::stream` at
     /// retention). Reuse serves only entries whose stream is the current
     /// thread's stream (see the "Streams" section on [`ScratchArena`]).
-    stream: cubecl::stream_id::StreamId,
+    stream: cubecl_environment::stream::StreamId,
     /// Stored clone; handed-out clones alias this memory.
     handle: Handle,
 }
@@ -2149,7 +2098,11 @@ impl ScratchArena {
     /// How many buffers and bytes are retained, and how many `empty` calls
     /// were served from the arena or fell through to the allocator.
     pub fn stats(&self) -> ScratchStats {
-        let inner = self.shared.inner.lock().expect("scratch arena is not poisoned");
+        let inner = self
+            .shared
+            .inner
+            .lock()
+            .expect("scratch arena is not poisoned");
         ScratchStats {
             buffers: inner.entries.len(),
             bytes_held: inner.bytes_held,
@@ -2165,7 +2118,11 @@ impl ScratchArena {
     ///
     /// [`decode_scratch_bytes`]: crate::models::ms2::workspace::decode_scratch_bytes
     pub fn retained_sizes(&self) -> Vec<(usize, usize)> {
-        let inner = self.shared.inner.lock().expect("scratch arena is not poisoned");
+        let inner = self
+            .shared
+            .inner
+            .lock()
+            .expect("scratch arena is not poisoned");
         let mut by_size: std::collections::BTreeMap<usize, usize> =
             std::collections::BTreeMap::new();
         for e in &inner.entries {
@@ -2177,7 +2134,11 @@ impl ScratchArena {
     /// Drop every retained buffer, freeing the memory to the runtime.
     /// Counters are kept.
     pub fn clear(&self) {
-        let mut inner = self.shared.inner.lock().expect("scratch arena is not poisoned");
+        let mut inner = self
+            .shared
+            .inner
+            .lock()
+            .expect("scratch arena is not poisoned");
         inner.entries.clear();
         inner.bytes_held = 0;
         inner.device = None;
@@ -2193,7 +2154,11 @@ impl ScratchArena {
     /// its entry non-mutable forever, so the arena never reuses that buffer
     /// (the live-handle protection), and this count names it.
     pub fn externally_referenced_buffers(&self) -> usize {
-        let inner = self.shared.inner.lock().expect("scratch arena is not poisoned");
+        let inner = self
+            .shared
+            .inner
+            .lock()
+            .expect("scratch arena is not poisoned");
         inner.entries.iter().filter(|e| !e.handle.can_mut()).count()
     }
 
@@ -2206,7 +2171,11 @@ impl ScratchArena {
     /// the scan (the `can_mut` protection stays regardless).
     pub fn debug_assert_no_external_refs(&self) {
         if cfg!(debug_assertions) {
-            let inner = self.shared.inner.lock().expect("scratch arena is not poisoned");
+            let inner = self
+                .shared
+                .inner
+                .lock()
+                .expect("scratch arena is not poisoned");
             for e in &inner.entries {
                 debug_assert!(
                     e.handle.can_mut(),
@@ -2301,9 +2270,7 @@ fn is_other_arena_active(candidate: &std::sync::Arc<ScratchShared>) -> bool {
 /// on another stream (see the "Streams" section on [`ScratchArena`]). Hits
 /// and misses are counted in the arena's [`ScratchStats`].
 pub(crate) fn scratch_reuse(device_id: usize, bytes: usize) -> Option<Handle> {
-    ACTIVE_SCRATCH.with(|active| {
-        active.borrow().as_ref()?.reuse(device_id, bytes)
-    })
+    ACTIVE_SCRATCH.with(|active| active.borrow().as_ref()?.reuse(device_id, bytes))
 }
 
 /// Retain `handle` (`bytes` on `device_id`) into this thread's active arena,
@@ -2328,7 +2295,7 @@ impl ScratchShared {
     /// can never overwrite the new tensor. See the "Streams" section on
     /// [`ScratchArena`].
     fn reuse(&self, device_id: usize, bytes: usize) -> Option<Handle> {
-        let current = cubecl::stream_id::StreamId::current();
+        let current = cubecl_environment::stream::StreamId::current();
         let mut inner = self.inner.lock().expect("scratch arena is not poisoned");
         if inner.device != Some(device_id) {
             inner.fell_through += 1;

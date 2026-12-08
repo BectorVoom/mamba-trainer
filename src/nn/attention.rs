@@ -5,7 +5,7 @@
 //! rest of the crate, so a hybrid stack inherits LoRA and QAT from its projections
 //! without any extra plumbing.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::{Var, cat};
 use crate::backend::{Device, FloatElem};

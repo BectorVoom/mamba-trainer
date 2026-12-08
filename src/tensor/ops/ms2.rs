@@ -17,6 +17,7 @@
 
 #![allow(clippy::collapsible_if)]
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use std::sync::OnceLock;
@@ -58,9 +59,9 @@ pub const MS2_WAVELENGTHS: [u32; 16] = [
 /// a kernel reads one buffer while writing the other in the same launch.
 /// Buffers of different lengths are different allocations, which settles
 /// most pairs of a decoding step without rendering anything.
-fn shares_storage<R: Runtime>(a: &ArrayArg<R>, b: &ArrayArg<R>) -> bool {
+fn shares_storage(a: &BufferArg, b: &BufferArg) -> bool {
     match (a, b) {
-        (ArrayArg::Handle { handle: ha }, ArrayArg::Handle { handle: hb }) => {
+        (BufferArg::Handle { handle: ha }, BufferArg::Handle { handle: hb }) => {
             ha.handle.size() == hb.handle.size()
                 && format!("{:?}", ha.handle.memory) == format!("{:?}", hb.handle.memory)
         }
@@ -178,11 +179,11 @@ impl<R: Runtime, E: FloatElem> PeakBuffers<R, E> {
 // fast-math, which folds `t - t == 0` and `t != t` to constants, so an
 // overflowed square would otherwise pass as eligible (seen on the M1).
 #[cube(launch_unchecked)]
-fn ms2_peak_stats_kernel<F: Float + CubeElement>(
-    mz: &Array<u32>,
-    intensity: &Array<F>,
-    meta: &Array<u32>,
-    stats: &mut Array<F>,
+fn ms2_peak_stats_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    mz: &[u32],
+    intensity: &[F],
+    meta: &[u32],
+    stats: &mut [F],
     n_raw: usize,
     intensity_scale: u32,
     margin: u32,
@@ -290,12 +291,12 @@ fn ms2_peak_stats_kernel<F: Float + CubeElement>(
 // fast-math, which folds `t - t == 0` and `t != t` to constants, so an
 // overflowed square would otherwise pass as eligible (seen on the M1).
 #[cube(launch_unchecked)]
-fn ms2_peak_rank_kernel<F: Float + CubeElement>(
-    mz: &Array<u32>,
-    intensity: &Array<F>,
-    meta: &Array<u32>,
-    stats: &Array<F>,
-    rank: &mut Array<u32>,
+fn ms2_peak_rank_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    mz: &[u32],
+    intensity: &[F],
+    meta: &[u32],
+    stats: &[F],
+    rank: &mut [u32],
     n_raw: usize,
     intensity_scale: u32,
     margin: u32,
@@ -422,10 +423,10 @@ fn ms2_peak_rank_kernel<F: Float + CubeElement>(
 /// Reads only `rank`, `mz` and `meta`.
 #[cube(launch_unchecked)]
 fn ms2_peak_order_kernel(
-    rank: &Array<u32>,
-    mz: &Array<u32>,
-    meta: &Array<u32>,
-    position: &mut Array<u32>,
+    rank: &[u32],
+    mz: &[u32],
+    meta: &[u32],
+    position: &mut [u32],
     n_raw: usize,
     n_keep: usize,
     sentinel: u32,
@@ -489,13 +490,13 @@ fn ms2_peak_order_kernel(
 // fast-math, which folds `t - t == 0` and `t != t` to constants, so an
 // overflowed square would otherwise pass as eligible (seen on the M1).
 #[cube(launch_unchecked)]
-fn ms2_peak_gather_kernel<F: Float + CubeElement>(
-    position: &Array<u32>,
-    mz: &Array<u32>,
-    intensity: &Array<F>,
-    meta: &Array<u32>,
-    kept: &mut Array<u32>,
-    kept_f: &mut Array<F>,
+fn ms2_peak_gather_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    position: &[u32],
+    mz: &[u32],
+    intensity: &[F],
+    meta: &[u32],
+    kept: &mut [u32],
+    kept_f: &mut [F],
     n_raw: usize,
     n_keep: usize,
     intensity_scale: u32,
@@ -604,13 +605,13 @@ fn ms2_peak_gather_kernel<F: Float + CubeElement>(
 /// through a second view of the same buffer. Arrays: `rank`, `intensity`,
 /// `meta`, `stats_in`, `stats_out`, `summary`.
 #[cube(launch_unchecked)]
-fn ms2_peak_summary_kernel<F: Float + CubeElement>(
-    rank: &Array<u32>,
-    intensity: &Array<F>,
-    meta: &Array<u32>,
-    stats_in: &Array<F>,
-    stats_out: &mut Array<F>,
-    summary: &mut Array<u32>,
+fn ms2_peak_summary_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    rank: &[u32],
+    intensity: &[F],
+    meta: &[u32],
+    stats_in: &[F],
+    stats_out: &mut [F],
+    summary: &mut [u32],
     n_raw: usize,
     n_keep: usize,
     intensity_scale: u32,
@@ -774,7 +775,7 @@ pub fn peak_select<R: Runtime, E: FloatElem>(
     let sentinel = u32::MAX;
     let (count, dim, span) = launch_1d_spans(client, batch, n_raw.max(1));
     unsafe {
-        ms2_peak_stats_kernel::launch_unchecked::<E, R>(
+        ms2_peak_stats_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -794,7 +795,7 @@ pub fn peak_select<R: Runtime, E: FloatElem>(
     if lanes > 0 {
         let (count, dim, span) = launch_1d_spans(client, lanes, n_raw.max(1));
         unsafe {
-            ms2_peak_rank_kernel::launch_unchecked::<E, R>(
+            ms2_peak_rank_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
@@ -814,7 +815,7 @@ pub fn peak_select<R: Runtime, E: FloatElem>(
         }
         let (count, dim, span) = launch_1d_spans(client, lanes, n_raw.max(1));
         unsafe {
-            ms2_peak_order_kernel::launch_unchecked::<R>(
+            ms2_peak_order_kernel::launch_unchecked(
                 client,
                 count,
                 dim,
@@ -834,7 +835,7 @@ pub fn peak_select<R: Runtime, E: FloatElem>(
     if slots > 0 {
         let (count, dim, span) = launch_1d_spans(client, slots, n_raw.max(1));
         unsafe {
-            ms2_peak_gather_kernel::launch_unchecked::<E, R>(
+            ms2_peak_gather_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
@@ -856,7 +857,7 @@ pub fn peak_select<R: Runtime, E: FloatElem>(
     }
     let (count, dim, span) = launch_1d_spans(client, batch, n_raw.max(1));
     unsafe {
-        ms2_peak_summary_kernel::launch_unchecked::<E, R>(
+        ms2_peak_summary_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -883,12 +884,12 @@ pub fn peak_select<R: Runtime, E: FloatElem>(
 /// intensity; the wavelengths arrive as one `[16]` array argument. Arrays:
 /// `kept`, `kept_f`, `meta`, `waves`, `out`.
 #[cube(launch_unchecked)]
-fn ms2_peak_features_kernel<F: Float + CubeElement>(
-    kept: &Array<u32>,
-    kept_f: &Array<F>,
-    meta: &Array<u32>,
-    waves: &Array<u32>,
-    out: &mut Array<F>,
+fn ms2_peak_features_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    kept: &[u32],
+    kept_f: &[F],
+    meta: &[u32],
+    waves: &[u32],
+    out: &mut [F],
     n_keep: usize,
     two_pi: F,
     ln101: F,
@@ -1013,7 +1014,7 @@ pub fn peak_features<R: Runtime, E: FloatElem>(
     let lanes = batch * n_keep;
     let (count, dim, span) = launch_1d_spans(client, lanes, PEAK_FEATURES);
     unsafe {
-        ms2_peak_features_kernel::launch_unchecked::<E, R>(
+        ms2_peak_features_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -1036,10 +1037,10 @@ pub fn peak_features<R: Runtime, E: FloatElem>(
 /// Lane per vector of a row: `x` where `valid != 0`, exact `+0.0` elsewhere, so a NaN
 /// in an unselected slot cannot reach an output.
 #[cube(launch_unchecked)]
-fn ms2_select_valid_kernel<F: Float + CubeElement, N: Size>(
-    x: &Array<Vector<F, N>>,
-    valid: &Array<F>,
-    out: &mut Array<Vector<F, N>>,
+fn ms2_select_valid_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    x: &[Vector<F, N>],
+    valid: &[F],
+    out: &mut [Vector<F, N>],
     d_lines: usize,
     lanes: usize,
     span: usize,
@@ -1085,11 +1086,11 @@ pub fn select_valid<R: Runtime, E: FloatElem>(
         return Ok(out);
     }
     let d = x.shape().dim_from_end(0);
-    let line = line_size_for::<R, E>(x.client(), d);
+    let line = line_size_for::<E>(x.client(), d);
     let lanes = out.len() / line;
     let (count, dim, span) = launch_1d_spans(x.client(), lanes, line);
     unsafe {
-        ms2_select_valid_kernel::launch_unchecked::<E, R>(
+        ms2_select_valid_kernel::launch_unchecked::<E>(
             x.client(),
             count,
             dim,
@@ -1107,9 +1108,9 @@ pub fn select_valid<R: Runtime, E: FloatElem>(
 
 /// Lane per output element: bit `col` of `bits[row]` as `1.0` or `0.0`.
 #[cube(launch_unchecked)]
-fn ms2_bits_to_mask_kernel<F: Float + CubeElement>(
-    bits: &Array<u32>,
-    out: &mut Array<F>,
+fn ms2_bits_to_mask_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    bits: &[u32],
+    out: &mut [F],
     width: usize,
     lanes: usize,
     span: usize,
@@ -1152,7 +1153,7 @@ pub fn bits_to_mask<R: Runtime, E: FloatElem>(
     let lanes = out.len();
     let (count, dim, span) = launch_1d_spans(bits.client(), lanes, 1);
     unsafe {
-        ms2_bits_to_mask_kernel::launch_unchecked::<E, R>(
+        ms2_bits_to_mask_kernel::launch_unchecked::<E>(
             bits.client(),
             count,
             dim,
@@ -1172,10 +1173,10 @@ pub fn bits_to_mask<R: Runtime, E: FloatElem>(
 /// waits out a load placed under a branch, and a row is moved a vector at a
 /// time rather than an element at a time.
 #[cube(launch_unchecked)]
-fn ms2_lookup_kernel<F: Float + CubeElement, N: Size>(
-    table: &Array<Vector<F, N>>,
-    ids: &Array<u32>,
-    out: &mut Array<Vector<F, N>>,
+fn ms2_lookup_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    table: &[Vector<F, N>],
+    ids: &[u32],
+    out: &mut [Vector<F, N>],
     table_rows: usize,
     d_lines: usize,
     lanes: usize,
@@ -1225,11 +1226,11 @@ pub fn lookup<R: Runtime, E: FloatElem>(
         crate::tensor::ops::elemwise::fill_(&out, 0.0);
         return Ok(out);
     }
-    let line = line_size_for::<R, E>(table.client(), d);
+    let line = line_size_for::<E>(table.client(), d);
     let lanes = out.len() / line;
     let (count, dim, span) = launch_1d_spans(table.client(), lanes, line);
     unsafe {
-        ms2_lookup_kernel::launch_unchecked::<E, R>(
+        ms2_lookup_kernel::launch_unchecked::<E>(
             table.client(),
             count,
             dim,
@@ -1258,10 +1259,10 @@ const LOOKUP_BACKWARD_GROUP_ROWS: usize = 64;
 /// order. No atomics, no host read of the ids.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_lookup_backward_kernel<F: Float + CubeElement>(
-    grad: &Array<F>,
-    ids: &Array<u32>,
-    out: &mut Array<F>,
+fn ms2_lookup_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    grad: &[F],
+    ids: &[u32],
+    out: &mut [F],
     rows: usize,
     d: usize,
     table_elems: usize,
@@ -1380,7 +1381,7 @@ pub fn lookup_backward<R: Runtime, E: FloatElem>(
     let lanes = out.len();
     let (count, dim, span) = launch_1d_spans(grad.client(), lanes, 1);
     unsafe {
-        ms2_lookup_backward_kernel::launch_unchecked::<E, R>(
+        ms2_lookup_backward_kernel::launch_unchecked::<E>(
             grad.client(),
             count,
             dim,
@@ -1405,8 +1406,8 @@ pub fn lookup_backward<R: Runtime, E: FloatElem>(
 /// elsewhere.
 #[cube(launch_unchecked)]
 fn ms2_safe_ids_kernel(
-    ids: &Array<u32>,
-    out: &mut Array<u32>,
+    ids: &[u32],
+    out: &mut [u32],
     fallback: u32,
     sentinel: u32,
     lanes: usize,
@@ -1437,7 +1438,7 @@ pub fn safe_ids<R: Runtime>(ids: &IdTensor<R>, fallback: u32) -> Result<IdTensor
     let lanes = out.len();
     let (count, dim, span) = launch_1d_spans(ids.client(), lanes, 1);
     unsafe {
-        ms2_safe_ids_kernel::launch_unchecked::<R>(
+        ms2_safe_ids_kernel::launch_unchecked(
             ids.client(),
             count,
             dim,
@@ -1460,11 +1461,11 @@ pub fn safe_ids<R: Runtime>(ids: &IdTensor<R>, fallback: u32) -> Result<IdTensor
 /// is `f32(precursor) * 1e-9`, and the rest are `sin`/`cos` of
 /// `2π f32(precursor % w) / f32(w)`. Arrays: `meta`, `energy`, `waves`, `out`.
 #[cube(launch_unchecked)]
-fn ms2_meta_features_kernel<F: Float + CubeElement>(
-    meta: &Array<u32>,
-    energy: &Array<F>,
-    waves: &Array<u32>,
-    out: &mut Array<F>,
+fn ms2_meta_features_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    meta: &[u32],
+    energy: &[F],
+    waves: &[u32],
+    out: &mut [F],
     two_pi: F,
     lanes: usize,
     span: usize,
@@ -1543,7 +1544,7 @@ pub fn meta_features<R: Runtime, E: FloatElem>(
     let client = out.client();
     let (count, dim, span) = launch_1d_spans(client, batch, META_FEATURES);
     unsafe {
-        ms2_meta_features_kernel::launch_unchecked::<E, R>(
+        ms2_meta_features_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -1563,8 +1564,8 @@ pub fn meta_features<R: Runtime, E: FloatElem>(
 /// `[B, N, 3]` selection output as a flat `[B * N]` id vector.
 #[cube(launch_unchecked)]
 fn ms2_kept_column_kernel(
-    kept: &Array<u32>,
-    out: &mut Array<u32>,
+    kept: &[u32],
+    out: &mut [u32],
     column: usize,
     lanes: usize,
     span: usize,
@@ -1596,7 +1597,7 @@ pub fn kept_column<R: Runtime>(kept: &IdTensor<R>, column: usize) -> Result<IdTe
     let lanes = out.len();
     let (count, dim, span) = launch_1d_spans(kept.client(), lanes, 1);
     unsafe {
-        ms2_kept_column_kernel::launch_unchecked::<R>(
+        ms2_kept_column_kernel::launch_unchecked(
             kept.client(),
             count,
             dim,
@@ -1870,10 +1871,10 @@ fn ms2_decide(parent: u32, mass: u32, error: u32, tol: u32) -> u32 {
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
 fn ms2_formula_window_kernel(
-    table: &Array<u32>,
-    meta: &Array<u32>,
-    window: &mut Array<u32>,
-    counters: &mut Array<u32>,
+    table: &[u32],
+    meta: &[u32],
+    window: &mut [u32],
+    counters: &mut [u32],
     rows: usize,
     m: usize,
     max_error: u32,
@@ -3691,7 +3692,7 @@ pub fn formula_window<R: Runtime, E: FloatElem>(
         - crate::models::ms2::chem::ELECTRON_MASS;
     let (count, dim, span) = launch_1d_spans(client, batch, rows.max(1));
     unsafe {
-        ms2_formula_window_kernel::launch_unchecked::<R>(
+        ms2_formula_window_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -3740,12 +3741,12 @@ pub fn formula_window<R: Runtime, E: FloatElem>(
 #[allow(clippy::too_many_arguments)]
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
-fn ms2_formula_top_kernel<F: Float + CubeElement>(
-    log_prob: &Array<F>,
-    cand: &Array<u32>,
-    top: &mut Array<u32>,
-    top_log_prob: &mut Array<F>,
-    top_count: &mut Array<u32>,
+fn ms2_formula_top_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    log_prob: &[F],
+    cand: &[u32],
+    top: &mut [u32],
+    top_log_prob: &mut [F],
+    top_count: &mut [u32],
     m: usize,
     f: usize,
     max_u32: u32,
@@ -3770,7 +3771,7 @@ fn ms2_formula_top_kernel<F: Float + CubeElement>(
         // the backend IR on the pinned toolchain. All buffer loads below
         // use unconditional indices with the mask applied at use, so no
         // load sits inside a branch.
-        let mut written: u32 = 0u32;
+        let mut written = 0u32;
         for ff in 0..f {
             let ffu = ff as u32;
             // Start this pick empty (padding values); the scan below
@@ -3786,7 +3787,7 @@ fn ms2_formula_top_kernel<F: Float + CubeElement>(
                 let score_mm = log_prob[b * m + mm];
                 let src_mm = cand[(b * m + mm) * 13 + 12];
                 let mm_u32 = mm as u32;
-                let mut flagged: bool = false;
+                let mut flagged = false;
                 if flag_mm != 0u32 {
                     flagged = true;
                 }
@@ -3796,7 +3797,7 @@ fn ms2_formula_top_kernel<F: Float + CubeElement>(
                 // scores, so such a slot is never selected. The lower bound
                 // runs as `0 - s < FINITE_MAX` (negation is exact, so this
                 // is exactly `s > -FINITE_MAX`).
-                let mut score_ok: bool = false;
+                let mut score_ok = false;
                 let neg_score = zero - score_mm;
                 if score_mm < finite_max {
                     if neg_score < finite_max {
@@ -3809,7 +3810,7 @@ fn ms2_formula_top_kernel<F: Float + CubeElement>(
                 // load unconditionally with the mask applied at use; the
                 // current pick slot stays masked out, so reads and writes
                 // never overlap.
-                let mut taken: bool = false;
+                let mut taken = false;
                 for pp in 0..f {
                     let ppu = pp as u32;
                     let prior = top[(b * f + pp) * 2 + 1];
@@ -3819,11 +3820,11 @@ fn ms2_formula_top_kernel<F: Float + CubeElement>(
                         }
                     }
                 }
-                let mut not_taken: bool = true;
+                let mut not_taken = true;
                 if taken {
                     not_taken = false;
                 }
-                let mut candidate: bool = false;
+                let mut candidate = false;
                 if flagged && score_ok && not_taken {
                     candidate = true;
                 }
@@ -3835,7 +3836,7 @@ fn ms2_formula_top_kernel<F: Float + CubeElement>(
                 // scan order.
                 let cur_slot = top[(b * f + ff) * 2 + 1];
                 let cur_lp = top_log_prob[b * f + ff];
-                let mut take: bool = false;
+                let mut take = false;
                 if candidate {
                     if cur_slot == max_u32 {
                         take = true;
@@ -3912,7 +3913,7 @@ pub fn formula_top<R: Runtime, E: FloatElem>(
     let f = out.top.shape().dim(1);
     let (count, dim, span) = launch_1d_spans(client, batch, m.max(1) * f.max(1));
     unsafe {
-        ms2_formula_top_kernel::launch_unchecked::<E, R>(
+        ms2_formula_top_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -4116,7 +4117,7 @@ impl TopChunkedSwitch {
 /// device with planes, so the CPU runtime keeps the existing kernel).
 /// Routing reads ONE coherent [`TopChunkedSwitch`] snapshot per call, so the
 /// on/off decision and the explicit/default distinction never disagree.
-fn formula_top_chunked_route<R: Runtime>(client: &ComputeClient<R>, m: usize) -> bool {
+fn formula_top_chunked_route(client: &Client, m: usize) -> bool {
     if m < FORMULA_TOP_CHUNKED_MIN_M {
         return false;
     }
@@ -4142,13 +4143,13 @@ fn formula_top_chunked_route<R: Runtime>(client: &ComputeClient<R>, m: usize) ->
 /// `chunk_slot` (6).
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_formula_top_chunk_kernel<F: Float + CubeElement>(
-    log_prob: &Array<F>,
-    cand: &Array<u32>,
-    top: &Array<u32>,
-    top_log_prob: &Array<F>,
-    chunk_score: &mut Array<F>,
-    chunk_slot: &mut Array<u32>,
+fn ms2_formula_top_chunk_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    log_prob: &[F],
+    cand: &[u32],
+    top: &[u32],
+    top_log_prob: &[F],
+    chunk_score: &mut [F],
+    chunk_slot: &mut [u32],
     m: usize,
     f_dim: usize,
     chunk: usize,
@@ -4177,7 +4178,7 @@ fn ms2_formula_top_chunk_kernel<F: Float + CubeElement>(
         }
         let prev_slot = top[(b * f_dim + prev_idx) * 2 + 1];
         let prev_score = top_log_prob[b * f_dim + prev_idx];
-        let mut prev_live: bool = false;
+        let mut prev_live = false;
         if ff > 0 {
             if prev_slot != max_u32 {
                 prev_live = true;
@@ -4198,11 +4199,11 @@ fn ms2_formula_top_chunk_kernel<F: Float + CubeElement>(
             let flag_s = cand[(b * m + safe) * 13 + 11];
             let score_s = log_prob[b * m + safe];
             let slot_u32 = slot as u32;
-            let mut in_range: bool = false;
+            let mut in_range = false;
             if slot < m {
                 in_range = true;
             }
-            let mut flagged: bool = false;
+            let mut flagged = false;
             if flag_s != 0u32 {
                 flagged = true;
             }
@@ -4211,7 +4212,7 @@ fn ms2_formula_top_chunk_kernel<F: Float + CubeElement>(
             // The lower bound runs as `0 - s < FINITE_MAX` (negation is
             // exact, so this is exactly `s > -FINITE_MAX`).
             let neg_score = zero - score_s;
-            let mut score_ok: bool = false;
+            let mut score_ok = false;
             if score_s < finite_max {
                 if neg_score < finite_max {
                     score_ok = true;
@@ -4221,7 +4222,7 @@ fn ms2_formula_top_chunk_kernel<F: Float + CubeElement>(
             // score, or an equal score with a larger slot. Pass 0 takes
             // every eligible slot; a pass with an empty previous pick takes
             // none (the remaining picks stay empty too).
-            let mut after: bool = false;
+            let mut after = false;
             if ff == 0 {
                 after = true;
             }
@@ -4237,7 +4238,7 @@ fn ms2_formula_top_chunk_kernel<F: Float + CubeElement>(
                     }
                 }
             }
-            let mut candidate: bool = false;
+            let mut candidate = false;
             if in_range && flagged && score_ok && after {
                 candidate = true;
             }
@@ -4248,7 +4249,7 @@ fn ms2_formula_top_chunk_kernel<F: Float + CubeElement>(
             // slot in increasing scan order.
             let cur_slot = chunk_slot[pos];
             let cur_sc = chunk_score[pos];
-            let mut take: bool = false;
+            let mut take = false;
             if candidate {
                 if cur_slot == max_u32 {
                     take = true;
@@ -4285,13 +4286,13 @@ fn ms2_formula_top_chunk_kernel<F: Float + CubeElement>(
 #[allow(clippy::too_many_arguments)]
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
-fn ms2_formula_top_combine_kernel<F: Float + CubeElement>(
-    chunk_score: &Array<F>,
-    chunk_slot: &Array<u32>,
-    cand: &Array<u32>,
-    top: &mut Array<u32>,
-    top_log_prob: &mut Array<F>,
-    top_count: &mut Array<u32>,
+fn ms2_formula_top_combine_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    chunk_score: &[F],
+    chunk_slot: &[u32],
+    cand: &[u32],
+    top: &mut [u32],
+    top_log_prob: &mut [F],
+    top_count: &mut [u32],
     m: usize,
     f_dim: usize,
     nchunks: usize,
@@ -4320,7 +4321,7 @@ fn ms2_formula_top_combine_kernel<F: Float + CubeElement>(
             // take below.
             let wscore = chunk_score[b * nchunks + c];
             let wslot = chunk_slot[b * nchunks + c];
-            let mut ok: bool = false;
+            let mut ok = false;
             if wslot != max_u32 {
                 ok = true;
             }
@@ -4335,7 +4336,7 @@ fn ms2_formula_top_combine_kernel<F: Float + CubeElement>(
             let src = cand[(b * m + safe) * 13 + 12];
             let cur_slot = top[(b * f_dim + ff) * 2 + 1];
             let cur_sc = top_log_prob[b * f_dim + ff];
-            let mut take: bool = false;
+            let mut take = false;
             if ok {
                 if cur_slot == max_u32 {
                     take = true;
@@ -4414,7 +4415,7 @@ pub fn formula_top_chunked_with<R: Runtime, E: FloatElem>(
         let client = log_prob.client();
         let (count, dim, span) = launch_1d_spans(client, batch, m.max(1) * f.max(1));
         unsafe {
-            ms2_formula_top_kernel::launch_unchecked::<E, R>(
+            ms2_formula_top_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
@@ -4458,7 +4459,7 @@ pub fn formula_top_chunked_with<R: Runtime, E: FloatElem>(
         let lanes = batch * nchunks;
         let (count, dim, span) = launch_1d_spans(client, lanes, chunk);
         unsafe {
-            ms2_formula_top_chunk_kernel::launch_unchecked::<E, R>(
+            ms2_formula_top_chunk_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
@@ -4480,7 +4481,7 @@ pub fn formula_top_chunked_with<R: Runtime, E: FloatElem>(
         }
         let (count, dim, span) = launch_1d_spans(client, batch, nchunks + f);
         unsafe {
-            ms2_formula_top_combine_kernel::launch_unchecked::<E, R>(
+            ms2_formula_top_combine_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
@@ -4509,7 +4510,7 @@ pub fn formula_top_chunked_with<R: Runtime, E: FloatElem>(
 /// 13 words of every candidate is written as padding (all `0` except source
 /// `u32::MAX`). Arrays: `cand` (1).
 #[cube(launch_unchecked)]
-fn ms2_formula_gather_empty_kernel(cand: &mut Array<u32>, max_u32: u32, lanes: usize, span: usize) {
+fn ms2_formula_gather_empty_kernel(cand: &mut [u32], max_u32: u32, lanes: usize, span: usize) {
     let start = ABSOLUTE_POS * span;
     let mut end = start + span;
     if end > lanes {
@@ -4534,10 +4535,10 @@ fn ms2_formula_gather_empty_kernel(cand: &mut Array<u32>, max_u32: u32, lanes: u
 /// `cand` (4).
 #[cube(launch_unchecked)]
 fn ms2_formula_gather_kernel(
-    window: &Array<u32>,
-    table: &Array<u32>,
-    table_counts: &Array<u32>,
-    cand: &mut Array<u32>,
+    window: &[u32],
+    table: &[u32],
+    table_counts: &[u32],
+    cand: &mut [u32],
     rows: usize,
     m: usize,
     max_u32: u32,
@@ -4637,7 +4638,7 @@ pub fn formula_gather<R: Runtime>(
         let lanes = batch * m;
         let (count, dim, span) = launch_1d_spans(client, lanes, 13);
         unsafe {
-            ms2_formula_gather_empty_kernel::launch_unchecked::<R>(
+            ms2_formula_gather_empty_kernel::launch_unchecked(
                 client,
                 count,
                 dim,
@@ -4653,7 +4654,7 @@ pub fn formula_gather<R: Runtime>(
     let lanes = batch * m;
     let (count, dim, span) = launch_1d_spans(client, lanes, 13);
     unsafe {
-        ms2_formula_gather_kernel::launch_unchecked::<R>(
+        ms2_formula_gather_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -4680,10 +4681,10 @@ pub fn formula_gather<R: Runtime>(
 /// cannot occur (host-validated); an out-of-range count writes `0` without
 /// reading out of bounds. Arrays: `records`, `log_table`, `out` (3).
 #[cube(launch_unchecked)]
-fn ms2_count_features_kernel<F: Float + CubeElement>(
-    records: &Array<u32>,
-    log_table: &Array<F>,
-    out: &mut Array<F>,
+fn ms2_count_features_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    records: &[u32],
+    log_table: &[F],
+    out: &mut [F],
     width: usize,
     lanes: usize,
     span: usize,
@@ -4757,7 +4758,7 @@ pub fn count_features<R: Runtime, E: FloatElem>(
     let lanes = out.len();
     let (count, dim, span) = launch_1d_spans(records.client(), lanes, 1);
     unsafe {
-        ms2_count_features_kernel::launch_unchecked::<E, R>(
+        ms2_count_features_kernel::launch_unchecked::<E>(
             records.client(),
             count,
             dim,
@@ -4778,9 +4779,9 @@ pub fn count_features<R: Runtime, E: FloatElem>(
 /// `cand`, `top_counts` (3).
 #[cube(launch_unchecked)]
 fn ms2_formula_top_counts_kernel(
-    top: &Array<u32>,
-    cand: &Array<u32>,
-    top_counts: &mut Array<u32>,
+    top: &[u32],
+    cand: &[u32],
+    top_counts: &mut [u32],
     m: usize,
     f: usize,
     max_u32: u32,
@@ -4857,7 +4858,7 @@ pub fn formula_top_counts<R: Runtime>(
     let lanes = batch * f;
     let (count, dim, span) = launch_1d_spans(client, lanes, 10);
     unsafe {
-        ms2_formula_top_counts_kernel::launch_unchecked::<R>(
+        ms2_formula_top_counts_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -4882,9 +4883,9 @@ pub fn formula_top_counts<R: Runtime>(
 /// matches. Arrays: `cand`, `gold_counts`, `gold_slot` (3).
 #[cube(launch_unchecked)]
 fn ms2_gold_slot_kernel(
-    cand: &Array<u32>,
-    gold_counts: &Array<u32>,
-    gold_slot: &mut Array<u32>,
+    cand: &[u32],
+    gold_counts: &[u32],
+    gold_slot: &mut [u32],
     m: usize,
     lanes: usize,
     span: usize,
@@ -4960,7 +4961,7 @@ pub fn gold_slot<R: Runtime>(
     let client = cand.client();
     let (count, dim, span) = launch_1d_spans(client, batch, m.max(1));
     unsafe {
-        ms2_gold_slot_kernel::launch_unchecked::<R>(
+        ms2_gold_slot_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -4979,9 +4980,9 @@ pub fn gold_slot<R: Runtime>(
 /// where it is zero, so flags 1 (accept) and 2 (ambiguous) both become 1
 /// (architecture §3.8).
 #[cube(launch_unchecked)]
-fn ms2_nonzero_mask_kernel<F: Float + CubeElement>(
-    window: &Array<u32>,
-    out: &mut Array<F>,
+fn ms2_nonzero_mask_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    window: &[u32],
+    out: &mut [F],
     lanes: usize,
     span: usize,
 ) {
@@ -5026,7 +5027,7 @@ pub fn nonzero_mask<R: Runtime, E: FloatElem>(window: &IdTensor<R>) -> Result<Te
     let lanes = out.len();
     let (count, dim, span) = launch_1d_spans(window.client(), lanes, 1);
     unsafe {
-        ms2_nonzero_mask_kernel::launch_unchecked::<E, R>(
+        ms2_nonzero_mask_kernel::launch_unchecked::<E>(
             window.client(),
             count,
             dim,
@@ -5042,9 +5043,9 @@ pub fn nonzero_mask<R: Runtime, E: FloatElem>(window: &IdTensor<R>) -> Result<Te
 /// Lane per output element: `1.0` where the `cand` flag (`[.., 11]`) is
 /// non-zero, `0.0` where it is zero (V1 §1.2, architecture §3.8).
 #[cube(launch_unchecked)]
-fn ms2_cand_mask_kernel<F: Float + CubeElement>(
-    cand: &Array<u32>,
-    out: &mut Array<F>,
+fn ms2_cand_mask_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    cand: &[u32],
+    out: &mut [F],
     lanes: usize,
     span: usize,
 ) {
@@ -5100,7 +5101,7 @@ pub fn cand_mask_into<R: Runtime, E: FloatElem>(
     let lanes = out.len();
     let (count, dim, span) = launch_1d_spans(cand.client(), lanes, 1);
     unsafe {
-        ms2_cand_mask_kernel::launch_unchecked::<E, R>(
+        ms2_cand_mask_kernel::launch_unchecked::<E>(
             cand.client(),
             count,
             dim,
@@ -5185,47 +5186,47 @@ pub mod grammar {
     use cubecl::prelude::*;
 
     #[cube]
-    pub fn n_atoms(state: &mut Array<u32>, sbase: usize, atoms_n: usize) -> u32 {
+    pub fn n_atoms(state: &mut [u32], sbase: usize, atoms_n: usize) -> u32 {
         state[sbase + 3 * atoms_n]
     }
 
     #[cube]
-    pub fn last_parent(state: &mut Array<u32>, sbase: usize, atoms_n: usize) -> u32 {
+    pub fn last_parent(state: &mut [u32], sbase: usize, atoms_n: usize) -> u32 {
         state[sbase + 3 * atoms_n + 1]
     }
 
     #[cube]
-    pub fn last_close_p1(state: &mut Array<u32>, sbase: usize, atoms_n: usize) -> u32 {
+    pub fn last_close_p1(state: &mut [u32], sbase: usize, atoms_n: usize) -> u32 {
         state[sbase + 3 * atoms_n + 2]
     }
 
     #[cube]
-    pub fn closures(state: &mut Array<u32>, sbase: usize, atoms_n: usize) -> u32 {
+    pub fn closures(state: &mut [u32], sbase: usize, atoms_n: usize) -> u32 {
         state[sbase + 3 * atoms_n + 3]
     }
 
     #[cube]
-    pub fn step_of(state: &mut Array<u32>, sbase: usize, atoms_n: usize) -> u32 {
+    pub fn step_of(state: &mut [u32], sbase: usize, atoms_n: usize) -> u32 {
         state[sbase + 3 * atoms_n + 4]
     }
 
     #[cube]
-    pub fn stopped(state: &mut Array<u32>, sbase: usize, atoms_n: usize) -> u32 {
+    pub fn stopped(state: &mut [u32], sbase: usize, atoms_n: usize) -> u32 {
         state[sbase + 3 * atoms_n + 5]
     }
 
     #[cube]
-    pub fn used_of(state: &mut Array<u32>, sbase: usize, atoms_n: usize, e: usize) -> u32 {
+    pub fn used_of(state: &mut [u32], sbase: usize, atoms_n: usize, e: usize) -> u32 {
         state[sbase + 3 * atoms_n + 6 + e]
     }
 
     #[cube]
-    pub fn resid_of(state: &mut Array<u32>, sbase: usize, atoms_n: usize, j: usize) -> u32 {
+    pub fn resid_of(state: &mut [u32], sbase: usize, atoms_n: usize, j: usize) -> u32 {
         state[sbase + atoms_n + j]
     }
 
     #[cube]
-    pub fn budget_of(meta: &Array<u32>, mbase: usize, e: usize) -> u32 {
+    pub fn budget_of(meta: &[u32], mbase: usize, e: usize) -> u32 {
         meta[mbase + 2 + e]
     }
 
@@ -5235,9 +5236,9 @@ pub mod grammar {
     /// has residual valence 0.
     #[cube]
     pub fn complete(
-        state: &mut Array<u32>,
+        state: &mut [u32],
         sbase: usize,
-        meta: &Array<u32>,
+        meta: &[u32],
         mbase: usize,
         atoms_n: usize,
     ) -> u32 {
@@ -5265,10 +5266,10 @@ pub mod grammar {
     /// (`TraceState::type_fits`), as 1/0: without a budget every valid id fits.
     #[cube]
     pub fn type_fits(
-        state: &mut Array<u32>,
+        state: &mut [u32],
         sbase: usize,
-        atypes: &Array<u32>,
-        meta: &Array<u32>,
+        atypes: &[u32],
+        meta: &[u32],
         mbase: usize,
         atoms_n: usize,
         id: u32,
@@ -5317,10 +5318,10 @@ pub mod grammar {
     #[allow(clippy::too_many_arguments)]
     #[cube]
     pub fn feasible_after_add(
-        state: &mut Array<u32>,
+        state: &mut [u32],
         sbase: usize,
-        atypes: &Array<u32>,
-        meta: &Array<u32>,
+        atypes: &[u32],
+        meta: &[u32],
         mbase: usize,
         atoms_n: usize,
         max_closures: u32,
@@ -5330,11 +5331,11 @@ pub mod grammar {
         pointer: u32,
         root: u32,
     ) -> u32 {
-        let mut verdict: u32 = 0u32;
-        let mut elem: u32 = 0u32;
-        let mut hyd: u32 = 0u32;
-        let mut open: u32 = 0u32;
-        let mut type_ok: u32 = 0u32;
+        let mut verdict = 0u32;
+        let mut elem = 0u32;
+        let mut hyd = 0u32;
+        let mut open = 0u32;
+        let mut type_ok = 0u32;
         if type_id >= 1u32 {
             if type_id <= 17u32 {
                 elem = atypes[type_id as usize * 3];
@@ -5348,7 +5349,7 @@ pub mod grammar {
         }
         if type_ok != 0u32 {
             let n = n_atoms(state, sbase, atoms_n);
-            let mut post_ok: u32 = 0u32;
+            let mut post_ok = 0u32;
             if root != 0u32 {
                 if n == 0u32 {
                     post_ok = 1u32;
@@ -5365,14 +5366,14 @@ pub mod grammar {
             if post_ok != 0u32 {
                 let n_after = n + 1u32;
                 // Post-state remainders and the type-only interval sums.
-                let mut neg: u32 = 0u32;
-                let mut m_after: u32 = 0u32;
-                let mut rem_h_after: u32 = 0u32;
-                let mut lo_h: u32 = 0u32;
-                let mut hi_h: u32 = 0u32;
-                let mut vmin: u32 = 0u32;
-                let mut vmax: u32 = 0u32;
-                let mut ranges_ok: u32 = 1u32;
+                let mut neg = 0u32;
+                let mut m_after = 0u32;
+                let mut rem_h_after = 0u32;
+                let mut lo_h = 0u32;
+                let mut hi_h = 0u32;
+                let mut vmin = 0u32;
+                let mut vmax = 0u32;
+                let mut ranges_ok = 1u32;
                 for e in 0..10usize {
                     let eu = e as u32;
                     let mut used = used_of(state, sbase, atoms_n, e);
@@ -5392,12 +5393,12 @@ pub mod grammar {
                         } else {
                             m_after += rem;
                             if rem != 0u32 {
-                                let mut min_h: u32 = 0u32;
-                                let mut max_h: u32 = 0u32;
-                                let mut min_v: u32 = 0u32;
-                                let mut max_v: u32 = 0u32;
-                                let mut has: u32 = 0u32;
-                                let mut first: u32 = 1u32;
+                                let mut min_h = 0u32;
+                                let mut max_h = 0u32;
+                                let mut min_v = 0u32;
+                                let mut max_v = 0u32;
+                                let mut has = 0u32;
+                                let mut first = 1u32;
                                 for id in 1usize..18usize {
                                     if atypes[id * 3] == eu {
                                         let ih = atypes[id * 3 + 1];
@@ -5442,7 +5443,7 @@ pub mod grammar {
                 }
                 // The hydrogen check: no overused budget, every remaining
                 // element typed, the hydrogens in the interval.
-                let mut h_ok: u32 = 0u32;
+                let mut h_ok = 0u32;
                 if neg == 0u32 {
                     if ranges_ok != 0u32 {
                         if lo_h <= rem_h_after {
@@ -5453,17 +5454,17 @@ pub mod grammar {
                     }
                 }
                 // Pre-state open valence and the guarded post-state values.
-                let mut r_pre: u32 = 0u32;
+                let mut r_pre = 0u32;
                 for j in 0..atoms_n {
                     if (j as u32) < n {
                         r_pre += resid_of(state, sbase, atoms_n, j);
                     }
                 }
-                let mut r_ptr: u32 = 0u32;
+                let mut r_ptr = 0u32;
                 if root == 0u32 {
                     r_ptr = resid_of(state, sbase, atoms_n, pointer as usize);
                 }
-                let mut arith_ok: u32 = 1u32;
+                let mut arith_ok = 1u32;
                 if root == 0u32 {
                     if r_ptr < bond {
                         arith_ok = 0u32;
@@ -5472,7 +5473,7 @@ pub mod grammar {
                         arith_ok = 0u32;
                     }
                 }
-                let mut r_after: u32 = 0u32;
+                let mut r_after = 0u32;
                 if arith_ok != 0u32 {
                     if root != 0u32 {
                         r_after = r_pre + open;
@@ -5489,17 +5490,17 @@ pub mod grammar {
                     floor = n_after;
                 }
                 let closures_used = closures(state, sbase, atoms_n);
-                let mut remaining: u32 = 0u32;
+                let mut remaining = 0u32;
                 if closures_used <= max_closures {
                     remaining = max_closures - closures_used;
                 }
                 // The open-site check: vacuous without atoms to add.
-                let mut o_ok: u32 = 0u32;
+                let mut o_ok = 0u32;
                 if arith_ok != 0u32 {
                     if m_after == 0u32 {
                         o_ok = 1u32;
                     } else {
-                        let mut found: u32 = 0u32;
+                        let mut found = 0u32;
                         for j in 0..atoms_n {
                             if (j as u32) < n_after {
                                 let mut rj = resid_of(state, sbase, atoms_n, j);
@@ -5531,7 +5532,7 @@ pub mod grammar {
                 // post-state, whose last closure target is none (an ADD
                 // clears it), so only the closed-prefix floor positions the
                 // other open atoms.
-                let mut c_ok: u32 = 1u32;
+                let mut c_ok = 1u32;
                 if m_after == 0u32 {
                     if arith_ok != 0u32 {
                         c_ok = 0u32;
@@ -5541,8 +5542,8 @@ pub mod grammar {
                                 new_res = open - bond;
                             }
                             if new_res == r_after - new_res {
-                                let mut others: u32 = 0u32;
-                                let mut bad: u32 = 0u32;
+                                let mut others = 0u32;
+                                let mut bad = 0u32;
                                 for j in 0..atoms_n {
                                     if (j as u32) < n_after {
                                         if (j as u32) != n {
@@ -5576,17 +5577,17 @@ pub mod grammar {
                     }
                 }
                 // The valence check over the whole future-stub interval.
-                let mut v_ok: u32 = 0u32;
+                let mut v_ok = 0u32;
                 if arith_ok != 0u32 {
                     if ranges_ok != 0u32 {
-                        let mut pre_ok: u32 = 1u32;
+                        let mut pre_ok = 1u32;
                         if m_after != 0u32 {
                             if vmax < m_after {
                                 pre_ok = 0u32;
                             }
                         }
                         if pre_ok != 0u32 {
-                            let mut found_v: u32 = 0u32;
+                            let mut found_v = 0u32;
                             let top = vmax + 1u32;
                             for vv in vmin..top {
                                 if (r_after + vv).is_multiple_of(2u32) {
@@ -5632,10 +5633,10 @@ pub mod grammar {
     #[allow(clippy::too_many_arguments)]
     #[cube]
     pub fn feasible_after_close(
-        state: &mut Array<u32>,
+        state: &mut [u32],
         sbase: usize,
-        atypes: &Array<u32>,
-        meta: &Array<u32>,
+        atypes: &[u32],
+        meta: &[u32],
         mbase: usize,
         atoms_n: usize,
         max_closures: u32,
@@ -5643,7 +5644,7 @@ pub mod grammar {
         bond: u32,
         q: u32,
     ) -> u32 {
-        let mut verdict: u32 = 0u32;
+        let mut verdict = 0u32;
         let n = n_atoms(state, sbase, atoms_n);
         if n >= 2u32 {
             let newest = n - 1u32;
@@ -5651,14 +5652,14 @@ pub mod grammar {
                 if q < newest {
                     // Post-state remainders (unchanged by a closure) and the
                     // interval sums, computed once.
-                    let mut neg: u32 = 0u32;
-                    let mut m_same: u32 = 0u32;
-                    let mut rem_h_same: u32 = 0u32;
-                    let mut lo_h: u32 = 0u32;
-                    let mut hi_h: u32 = 0u32;
-                    let mut vmin: u32 = 0u32;
-                    let mut vmax: u32 = 0u32;
-                    let mut ranges_ok: u32 = 1u32;
+                    let mut neg = 0u32;
+                    let mut m_same = 0u32;
+                    let mut rem_h_same = 0u32;
+                    let mut lo_h = 0u32;
+                    let mut hi_h = 0u32;
+                    let mut vmin = 0u32;
+                    let mut vmax = 0u32;
+                    let mut ranges_ok = 1u32;
                     for e in 0..10usize {
                         let eu = e as u32;
                         let used = used_of(state, sbase, atoms_n, e);
@@ -5672,12 +5673,12 @@ pub mod grammar {
                             } else {
                                 m_same += rem;
                                 if rem != 0u32 {
-                                    let mut min_h: u32 = 0u32;
-                                    let mut max_h: u32 = 0u32;
-                                    let mut min_v: u32 = 0u32;
-                                    let mut max_v: u32 = 0u32;
-                                    let mut has: u32 = 0u32;
-                                    let mut first: u32 = 1u32;
+                                    let mut min_h = 0u32;
+                                    let mut max_h = 0u32;
+                                    let mut min_v = 0u32;
+                                    let mut max_v = 0u32;
+                                    let mut has = 0u32;
+                                    let mut first = 1u32;
                                     for id in 1usize..18usize {
                                         if atypes[id * 3] == eu {
                                             let ih = atypes[id * 3 + 1];
@@ -5720,7 +5721,7 @@ pub mod grammar {
                             }
                         }
                     }
-                    let mut h_ok: u32 = 0u32;
+                    let mut h_ok = 0u32;
                     if neg == 0u32 {
                         if ranges_ok != 0u32 {
                             if lo_h <= rem_h_same {
@@ -5730,7 +5731,7 @@ pub mod grammar {
                             }
                         }
                     }
-                    let mut r_pre: u32 = 0u32;
+                    let mut r_pre = 0u32;
                     for j in 0..atoms_n {
                         if (j as u32) < n {
                             r_pre += resid_of(state, sbase, atoms_n, j);
@@ -5738,14 +5739,14 @@ pub mod grammar {
                     }
                     let res_q = resid_of(state, sbase, atoms_n, q as usize);
                     let res_new = resid_of(state, sbase, atoms_n, newest as usize);
-                    let mut arith_ok: u32 = 1u32;
+                    let mut arith_ok = 1u32;
                     if res_q < bond {
                         arith_ok = 0u32;
                     }
                     if res_new < bond {
                         arith_ok = 0u32;
                     }
-                    let mut r_after: u32 = 0u32;
+                    let mut r_after = 0u32;
                     if arith_ok != 0u32 {
                         r_after = (res_q - bond) + (res_new - bond) + (r_pre - res_q - res_new);
                     }
@@ -5755,17 +5756,17 @@ pub mod grammar {
                         floor = n;
                     }
                     let used_closures = closures(state, sbase, atoms_n);
-                    let mut remaining: u32 = 0u32;
+                    let mut remaining = 0u32;
                     if used_closures < max_closures {
                         remaining = max_closures - used_closures - 1u32;
                     }
                     // The open-site check: vacuous without atoms to add.
-                    let mut o_ok: u32 = 0u32;
+                    let mut o_ok = 0u32;
                     if arith_ok != 0u32 {
                         if m_same == 0u32 {
                             o_ok = 1u32;
                         } else {
-                            let mut found: u32 = 0u32;
+                            let mut found = 0u32;
                             for j in 0..atoms_n {
                                 if (j as u32) < n {
                                     let mut rj = resid_of(state, sbase, atoms_n, j);
@@ -5789,15 +5790,15 @@ pub mod grammar {
                     }
                     // The closability check: only constrains the all-placed
                     // post-state; the last closure target is `q`.
-                    let mut c_ok: u32 = 1u32;
+                    let mut c_ok = 1u32;
                     if m_same == 0u32 {
                         if arith_ok != 0u32 {
                             c_ok = 0u32;
                             if r_after.is_multiple_of(2u32) {
                                 let new_res = res_new - bond;
                                 if new_res == r_after - new_res {
-                                    let mut others: u32 = 0u32;
-                                    let mut bad: u32 = 0u32;
+                                    let mut others = 0u32;
+                                    let mut bad = 0u32;
                                     for j in 0..atoms_n {
                                         if (j as u32) < n {
                                             if (j as u32) != newest {
@@ -5830,17 +5831,17 @@ pub mod grammar {
                         }
                     }
                     // The valence check over the whole future-stub interval.
-                    let mut v_ok: u32 = 0u32;
+                    let mut v_ok = 0u32;
                     if arith_ok != 0u32 {
                         if ranges_ok != 0u32 {
-                            let mut pre_ok: u32 = 1u32;
+                            let mut pre_ok = 1u32;
                             if m_same != 0u32 {
                                 if vmax < m_same {
                                     pre_ok = 0u32;
                                 }
                             }
                             if pre_ok != 0u32 {
-                                let mut found_v: u32 = 0u32;
+                                let mut found_v = 0u32;
                                 let top = vmax + 1u32;
                                 for vv in vmin..top {
                                     if (r_after + vv).is_multiple_of(2u32) {
@@ -5877,10 +5878,10 @@ pub mod grammar {
     /// feasibility lookahead.
     #[cube]
     pub fn root_types(
-        state: &mut Array<u32>,
+        state: &mut [u32],
         sbase: usize,
-        atypes: &Array<u32>,
-        meta: &Array<u32>,
+        atypes: &[u32],
+        meta: &[u32],
         mbase: usize,
         atoms_n: usize,
         max_closures: u32,
@@ -5927,10 +5928,10 @@ pub mod grammar {
     #[allow(clippy::too_many_arguments)]
     #[cube]
     pub fn add_pointers(
-        state: &mut Array<u32>,
+        state: &mut [u32],
         sbase: usize,
-        atypes: &Array<u32>,
-        meta: &Array<u32>,
+        atypes: &[u32],
+        meta: &[u32],
         mbase: usize,
         atoms_n: usize,
         bond: u32,
@@ -5949,7 +5950,7 @@ pub mod grammar {
                     if exact != 2u32 {
                         mask |= 1u32 << (p as u32);
                     } else {
-                        let mut ok: u32 = 1u32;
+                        let mut ok = 1u32;
                         for j in 0..atoms_n {
                             if j < p {
                                 if resid_of(state, sbase, atoms_n, j) != 0u32 {
@@ -5989,10 +5990,10 @@ pub mod grammar {
     #[allow(clippy::too_many_arguments)]
     #[cube]
     pub fn has_add(
-        state: &mut Array<u32>,
+        state: &mut [u32],
         sbase: usize,
-        atypes: &Array<u32>,
-        meta: &Array<u32>,
+        atypes: &[u32],
+        meta: &[u32],
         mbase: usize,
         atoms_n: usize,
         max_atoms: u32,
@@ -6038,10 +6039,10 @@ pub mod grammar {
     #[allow(clippy::too_many_arguments)]
     #[cube]
     pub fn close_pointers(
-        state: &mut Array<u32>,
+        state: &mut [u32],
         sbase: usize,
-        atypes: &Array<u32>,
-        meta: &Array<u32>,
+        atypes: &[u32],
+        meta: &[u32],
         mbase: usize,
         atoms_n: usize,
         bond: u32,
@@ -6097,10 +6098,10 @@ pub mod grammar {
     #[allow(clippy::too_many_arguments)]
     #[cube]
     pub fn has_close(
-        state: &mut Array<u32>,
+        state: &mut [u32],
         sbase: usize,
-        atypes: &Array<u32>,
-        meta: &Array<u32>,
+        atypes: &[u32],
+        meta: &[u32],
         mbase: usize,
         atoms_n: usize,
         max_closures: u32,
@@ -6130,10 +6131,10 @@ pub mod grammar {
     /// budget flag (`meta[mbase + 1] == 2`) the STOP bit needs [`complete`].
     #[cube]
     pub fn kind_mask(
-        state: &mut Array<u32>,
+        state: &mut [u32],
         sbase: usize,
-        atypes: &Array<u32>,
-        meta: &Array<u32>,
+        atypes: &[u32],
+        meta: &[u32],
         mbase: usize,
         atoms_n: usize,
         max_atoms: u32,
@@ -6203,10 +6204,10 @@ pub mod grammar {
     #[allow(clippy::too_many_arguments)]
     #[cube]
     pub fn replay_masks(
-        state: &mut Array<u32>,
+        state: &mut [u32],
         sbase: usize,
-        atypes: &Array<u32>,
-        meta: &Array<u32>,
+        atypes: &[u32],
+        meta: &[u32],
         mbase: usize,
         atoms_n: usize,
         max_atoms: u32,
@@ -6215,7 +6216,7 @@ pub mod grammar {
         k: u32,
         steps: u32,
         b: u32,
-        out: &mut Array<u32>,
+        out: &mut [u32],
         obase: usize,
     ) {
         if stopped(state, sbase, atoms_n) != 0u32 {
@@ -6380,10 +6381,10 @@ pub mod grammar {
     #[allow(clippy::too_many_arguments)]
     #[cube]
     pub fn is_legal(
-        state: &mut Array<u32>,
+        state: &mut [u32],
         sbase: usize,
-        atypes: &Array<u32>,
-        meta: &Array<u32>,
+        atypes: &[u32],
+        meta: &[u32],
         mbase: usize,
         atoms_n: usize,
         max_atoms: u32,
@@ -6545,9 +6546,9 @@ pub mod grammar {
     #[allow(clippy::too_many_arguments)]
     #[cube]
     pub fn apply_token(
-        state: &mut Array<u32>,
+        state: &mut [u32],
         sbase: usize,
-        atypes: &Array<u32>,
+        atypes: &[u32],
         atoms_n: usize,
         k: u32,
         steps: u32,
@@ -6619,14 +6620,14 @@ pub mod grammar {
     /// wait at the join of a guarded global load.
     #[allow(clippy::too_many_arguments)]
     #[cube]
-    pub fn progress_row<F: Float + CubeElement>(
-        state: &mut Array<u32>,
+    pub fn progress_row<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+        state: &mut [u32],
         sbase: usize,
-        budget: &Array<u32>,
+        budget: &[u32],
         bbase: usize,
-        pattern: &Array<u32>,
+        pattern: &[u32],
         pbase: usize,
-        out: &mut Array<F>,
+        out: &mut [F],
         obase: usize,
         atoms_n: usize,
         max_closures: u32,
@@ -6639,7 +6640,7 @@ pub mod grammar {
         for e in 0..10usize {
             let used = state[cbase + 6 + e];
             let budg = budget[bbase + e];
-            let mut rem: u32 = 0u32;
+            let mut rem = 0u32;
             if budg > used {
                 rem = budg - used;
             }
@@ -6672,16 +6673,16 @@ pub mod grammar {
         }
         // Atoms placed, closures left, steps left, open attachment sites.
         let taken_closures = state[cbase + 3];
-        let mut closures_left: u32 = 0u32;
+        let mut closures_left = 0u32;
         if max_closures > taken_closures {
             closures_left = max_closures - taken_closures;
         }
         let taken_steps = state[cbase + 4];
-        let mut steps_left: u32 = 0u32;
+        let mut steps_left = 0u32;
         if steps > taken_steps {
             steps_left = steps - taken_steps;
         }
-        let mut open: u32 = 0u32;
+        let mut open = 0u32;
         for j in 0..atoms_n {
             let resid = state[sbase + atoms_n + j];
             if (j as u32) < n {
@@ -6857,7 +6858,7 @@ pub fn grammar_replay<R: Runtime>(
     let client = tokens.client();
     let (count, dim, span) = launch_1d_spans(client, rows, steps * (4 + atoms_n));
     unsafe {
-        ms2_replay_kernel::launch_unchecked::<R>(
+        ms2_replay_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -6884,12 +6885,12 @@ pub fn grammar_replay<R: Runtime>(
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
 fn ms2_replay_kernel(
-    tokens: &Array<u32>,
-    target_meta: &Array<u32>,
-    atom_table: &Array<u32>,
-    state: &mut Array<u32>,
-    replay: &mut Array<u32>,
-    atoms: &mut Array<u32>,
+    tokens: &[u32],
+    target_meta: &[u32],
+    atom_table: &[u32],
+    state: &mut [u32],
+    replay: &mut [u32],
+    atoms: &mut [u32],
     steps: usize,
     atoms_n: usize,
     max_atoms: u32,
@@ -7100,7 +7101,7 @@ pub fn progress_features<R: Runtime, E: FloatElem>(
     let client = replay.client();
     let (count, dim, span) = launch_1d_spans(client, rows, PROGRESS_FEATURES);
     unsafe {
-        ms2_progress_features_kernel::launch_unchecked::<E, R>(
+        ms2_progress_features_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -7123,11 +7124,11 @@ pub fn progress_features<R: Runtime, E: FloatElem>(
 /// semantics. Arrays: `replay`, `traj_meta`, `pattern_counts`, `out`.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_progress_features_kernel<F: Float + CubeElement>(
-    replay: &mut Array<u32>,
-    traj_meta: &Array<u32>,
-    pattern_counts: &Array<u32>,
-    out: &mut Array<F>,
+fn ms2_progress_features_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    replay: &mut [u32],
+    traj_meta: &[u32],
+    pattern_counts: &[u32],
+    out: &mut [F],
     atoms_n: usize,
     rows_per_spectrum: usize,
     max_closures: u32,
@@ -7262,7 +7263,7 @@ pub fn progress_features_teacher<R: Runtime, E: FloatElem>(
     let client = tokens.client();
     let (count, dim, span) = launch_1d_spans(client, rows, steps * PROGRESS_FEATURES);
     unsafe {
-        ms2_progress_teacher_kernel::launch_unchecked::<E, R>(
+        ms2_progress_teacher_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -7288,13 +7289,13 @@ pub fn progress_features_teacher<R: Runtime, E: FloatElem>(
 /// `pattern_counts`, `state`, `out`.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_progress_teacher_kernel<F: Float + CubeElement>(
-    tokens: &Array<u32>,
-    target_meta: &Array<u32>,
-    atom_table: &Array<u32>,
-    pattern_counts: &Array<u32>,
-    state: &mut Array<u32>,
-    out: &mut Array<F>,
+fn ms2_progress_teacher_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    tokens: &[u32],
+    target_meta: &[u32],
+    atom_table: &[u32],
+    pattern_counts: &[u32],
+    state: &mut [u32],
+    out: &mut [F],
     steps: usize,
     atoms_n: usize,
     max_closures: u32,
@@ -7355,8 +7356,8 @@ fn ms2_progress_teacher_kernel<F: Float + CubeElement>(
 /// Turns atom-add steps into the `h` indices the atom memory gathers.
 #[cube(launch_unchecked)]
 fn ms2_pred_ids_kernel(
-    ids: &Array<u32>,
-    out: &mut Array<u32>,
+    ids: &[u32],
+    out: &mut [u32],
     sentinel: u32,
     lanes: usize,
     span: usize,
@@ -7387,7 +7388,7 @@ pub fn pred_ids<R: Runtime>(ids: &IdTensor<R>) -> Result<IdTensor<R>> {
     let lanes = out.len();
     let (count, dim, span) = launch_1d_spans(ids.client(), lanes, 1);
     unsafe {
-        ms2_pred_ids_kernel::launch_unchecked::<R>(
+        ms2_pred_ids_kernel::launch_unchecked(
             ids.client(),
             count,
             dim,
@@ -7412,9 +7413,9 @@ pub fn pred_ids<R: Runtime>(ids: &IdTensor<R>) -> Result<IdTensor<R>> {
 /// therefore only select row 0, never read out of bounds.
 #[cube(launch_unchecked)]
 fn ms2_teacher_ids_kernel(
-    tgt: &Array<u32>,
-    len: &Array<u32>,
-    out: &mut Array<u32>,
+    tgt: &[u32],
+    len: &[u32],
+    out: &mut [u32],
     pos: usize,
     atoms_n: usize,
     lanes: usize,
@@ -7512,7 +7513,7 @@ pub fn teacher_ids<R: Runtime>(
     }
     let (count, dim, span) = launch_1d_spans(tgt.client(), rows, 1);
     unsafe {
-        ms2_teacher_ids_kernel::launch_unchecked::<R>(
+        ms2_teacher_ids_kernel::launch_unchecked(
             tgt.client(),
             count,
             dim,
@@ -7542,10 +7543,10 @@ pub const TEACHER_PLAN_HEAD: usize = 9;
 /// the per-position form issued a slice and a kernel per position.
 #[cube(launch_unchecked)]
 fn ms2_teacher_plan_kernel(
-    tokens: &Array<u32>,
-    meta: &Array<u32>,
-    replay: &Array<u32>,
-    out: &mut Array<u32>,
+    tokens: &[u32],
+    meta: &[u32],
+    replay: &[u32],
+    out: &mut [u32],
     steps: usize,
     atoms_n: usize,
     meta_width: usize,
@@ -7674,7 +7675,7 @@ pub fn teacher_plan<R: Runtime>(
     }
     let (count, dim, span) = launch_1d_spans(tokens.client(), lanes, TEACHER_PLAN_HEAD + atoms_n);
     unsafe {
-        ms2_teacher_plan_kernel::launch_unchecked::<R>(
+        ms2_teacher_plan_kernel::launch_unchecked(
             tokens.client(),
             count,
             dim,
@@ -7699,10 +7700,10 @@ pub fn teacher_plan<R: Runtime>(
 /// arithmetic as the composed `bits_to_mask`, `mul`, `rsub_scalar`, `add`
 /// chain it replaces.
 #[cube(launch_unchecked)]
-fn ms2_effective_mask_kernel<F: Float + CubeElement>(
-    plan: &Array<u32>,
-    use_mask: &Array<F>,
-    out: &mut Array<F>,
+fn ms2_effective_mask_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    plan: &[u32],
+    use_mask: &[F],
+    out: &mut [F],
     width: usize,
     plan_width: usize,
     field: usize,
@@ -7777,7 +7778,7 @@ pub fn effective_mask<R: Runtime, E: FloatElem>(
     let lanes = out.len();
     let (count, dim, span) = launch_1d_spans(plan.client(), lanes, 1);
     unsafe {
-        ms2_effective_mask_kernel::launch_unchecked::<E, R>(
+        ms2_effective_mask_kernel::launch_unchecked::<E>(
             plan.client(),
             count,
             dim,
@@ -7951,7 +7952,7 @@ pub fn grammar_apply<R: Runtime>(
     let client = tokens.client();
     let (count, dim, span) = launch_1d_spans(client, rows, 1);
     unsafe {
-        ms2_grammar_apply_kernel::launch_unchecked::<R>(
+        ms2_grammar_apply_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -7975,10 +7976,10 @@ pub fn grammar_apply<R: Runtime>(
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
 fn ms2_grammar_apply_kernel(
-    tokens: &Array<u32>,
-    state: &mut Array<u32>,
-    target_meta: &Array<u32>,
-    atom_table: &Array<u32>,
+    tokens: &[u32],
+    state: &mut [u32],
+    target_meta: &[u32],
+    atom_table: &[u32],
     atoms_n: usize,
     max_atoms: u32,
     max_closures: u32,
@@ -8105,7 +8106,7 @@ pub fn atom_memory_update<R: Runtime, E: FloatElem>(
     let client = token.client();
     let (count, dim, span) = launch_1d_spans(client, rows * d, 1);
     unsafe {
-        ms2_atom_memory_kernel::launch_unchecked::<E, R>(
+        ms2_atom_memory_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -8122,7 +8123,7 @@ pub fn atom_memory_update<R: Runtime, E: FloatElem>(
     }
     let (count, dim, span) = launch_1d_spans(client, rows * a, 1);
     unsafe {
-        ms2_residual_ids_kernel::launch_unchecked::<R>(
+        ms2_residual_ids_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -8143,11 +8144,11 @@ pub fn atom_memory_update<R: Runtime, E: FloatElem>(
 /// applied). Arrays: `token`, `grammar_state`, `prev_h`, `atom_memory`.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_atom_memory_kernel<F: Float + CubeElement>(
-    token: &Array<u32>,
-    grammar_state: &Array<u32>,
-    prev_h: &Array<F>,
-    atom_memory: &mut Array<F>,
+fn ms2_atom_memory_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    token: &[u32],
+    grammar_state: &[u32],
+    prev_h: &[F],
+    atom_memory: &mut [F],
     atoms_n: usize,
     d: usize,
     state_width: usize,
@@ -8176,8 +8177,8 @@ fn ms2_atom_memory_kernel<F: Float + CubeElement>(
 /// `min(residual, 7)` of every atom. Arrays: `grammar_state`, `resid_ids`.
 #[cube(launch_unchecked)]
 fn ms2_residual_ids_kernel(
-    grammar_state: &Array<u32>,
-    resid_ids: &mut Array<u32>,
+    grammar_state: &[u32],
+    resid_ids: &mut [u32],
     atoms_n: usize,
     state_width: usize,
     lanes: usize,
@@ -8226,7 +8227,7 @@ pub fn step_token<R: Runtime>(
     let client = actions.client();
     let (count, dim, span) = launch_1d_spans(client, rows, 1);
     unsafe {
-        ms2_step_token_kernel::launch_unchecked::<R>(
+        ms2_step_token_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -8246,8 +8247,8 @@ pub fn step_token<R: Runtime>(
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
 fn ms2_step_token_kernel(
-    actions: &Array<u32>,
-    out: &mut Array<u32>,
+    actions: &[u32],
+    out: &mut [u32],
     steps: usize,
     atoms_n: usize,
     record_width: usize,
@@ -8299,7 +8300,7 @@ pub fn pack_copy<R: Runtime, E: FloatElem>(
     let lanes = field.len();
     let (count, dim, span) = launch_1d_spans(field.client(), lanes, 1);
     unsafe {
-        ms2_pack_copy_kernel::launch_unchecked::<E, R>(
+        ms2_pack_copy_kernel::launch_unchecked::<E>(
             field.client(),
             count,
             dim,
@@ -8317,9 +8318,9 @@ pub fn pack_copy<R: Runtime, E: FloatElem>(
 
 /// Lane per element of [`pack_copy`]; see its docs for the semantics.
 #[cube(launch_unchecked)]
-fn ms2_pack_copy_kernel<F: Float + CubeElement>(
-    field: &Array<F>,
-    out: &mut Array<F>,
+fn ms2_pack_copy_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    field: &[F],
+    out: &mut [F],
     width: usize,
     offset: usize,
     stride: usize,
@@ -8379,7 +8380,7 @@ pub fn trajectory_formula<R: Runtime, E: FloatElem>(
     let lanes = out.len();
     let (count, dim, span) = launch_1d_spans(embedding.client(), lanes, 1);
     unsafe {
-        ms2_trajectory_formula_kernel::launch_unchecked::<E, R>(
+        ms2_trajectory_formula_kernel::launch_unchecked::<E>(
             embedding.client(),
             count,
             dim,
@@ -8402,11 +8403,11 @@ pub fn trajectory_formula<R: Runtime, E: FloatElem>(
 /// Lane per element of [`trajectory_formula`]; see its docs for the semantics.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_trajectory_formula_kernel<F: Float + CubeElement>(
-    embedding: &Array<F>,
-    traj_formula: &Array<u32>,
-    top: &Array<u32>,
-    out: &mut Array<F>,
+fn ms2_trajectory_formula_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    embedding: &[F],
+    traj_formula: &[u32],
+    top: &[u32],
+    out: &mut [F],
     window_m: usize,
     formulas: usize,
     d: usize,
@@ -8513,7 +8514,7 @@ pub fn sample_step<R: Runtime, E: FloatElem>(
     let client = logits.client();
     let (count, dim, span) = launch_1d_spans(client, rows, width);
     unsafe {
-        ms2_sample_step_kernel::launch_unchecked::<E, R>(
+        ms2_sample_step_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -8545,13 +8546,13 @@ fn max_atoms_u32(atoms: usize) -> u32 {
 /// Lane per trajectory of [`sample_step`]; see its docs for the semantics.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_sample_step_kernel<F: Float + CubeElement>(
-    logits: &Array<F>,
-    tables: &Array<F>,
-    traj: &Array<u32>,
-    state: &mut Array<u32>,
-    actions: &mut Array<u32>,
-    atom_table: &Array<u32>,
+fn ms2_sample_step_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    logits: &[F],
+    tables: &[F],
+    traj: &[u32],
+    state: &mut [u32],
+    actions: &mut [u32],
+    atom_table: &[u32],
     step: u32,
     seed_lo: u32,
     seed_hi: u32,
@@ -9355,7 +9356,7 @@ pub fn step_masks<R: Runtime>(
     let client = token.client();
     let (count, dim, span) = launch_1d_spans(client, rows, STEP_PLAN_WIDTH);
     unsafe {
-        ms2_step_masks_kernel::launch_unchecked::<R>(
+        ms2_step_masks_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -9381,11 +9382,11 @@ pub fn step_masks<R: Runtime>(
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
 fn ms2_step_masks_kernel(
-    token: &Array<u32>,
-    state: &mut Array<u32>,
-    traj: &Array<u32>,
-    atom_table: &Array<u32>,
-    out: &mut Array<u32>,
+    token: &[u32],
+    state: &mut [u32],
+    traj: &[u32],
+    atom_table: &[u32],
+    out: &mut [u32],
     atoms_n: usize,
     max_atoms: u32,
     max_closures: u32,
@@ -9551,7 +9552,7 @@ pub fn field_log_probs<R: Runtime, E: FloatElem>(
     let client = logits.client();
     let (count, dim, span) = launch_1d_spans(client, rows, width);
     unsafe {
-        ms2_field_log_probs_kernel::launch_unchecked::<E, R>(
+        ms2_field_log_probs_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -9573,11 +9574,11 @@ pub fn field_log_probs<R: Runtime, E: FloatElem>(
 /// Arrays: `logits`, `tables`, `plan`, `out`.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_field_log_probs_kernel<F: Float + CubeElement>(
-    logits: &Array<F>,
-    tables: &Array<F>,
-    plan: &Array<u32>,
-    out: &mut Array<F>,
+fn ms2_field_log_probs_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    logits: &[F],
+    tables: &[F],
+    plan: &[u32],
+    out: &mut [F],
     field: usize,
     width: usize,
     atoms_n: usize,
@@ -9752,7 +9753,7 @@ pub fn commit_action<R: Runtime, E: FloatElem>(
     let client = token.client();
     let (count, dim, span) = launch_1d_spans(client, rows, 1);
     unsafe {
-        ms2_commit_action_kernel::launch_unchecked::<E, R>(
+        ms2_commit_action_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -9780,13 +9781,13 @@ pub fn commit_action<R: Runtime, E: FloatElem>(
 /// `atom_table`, `step_log_prob`.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_commit_action_kernel<F: Float + CubeElement>(
-    token: &Array<u32>,
-    traj: &Array<u32>,
-    state: &mut Array<u32>,
-    actions: &mut Array<u32>,
-    atom_table: &Array<u32>,
-    step_log_prob: &Array<F>,
+fn ms2_commit_action_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    token: &[u32],
+    traj: &[u32],
+    state: &mut [u32],
+    actions: &mut [u32],
+    atom_table: &[u32],
+    step_log_prob: &[F],
     step: u32,
     steps: usize,
     atoms_n: usize,
@@ -9940,7 +9941,7 @@ pub fn init_trajectories<R: Runtime>(
     let client = traj_formula.client();
     let (count, dim, span) = launch_1d_spans(client, rows, TRAJ_META_WIDTH);
     unsafe {
-        ms2_init_trajectories_kernel::launch_unchecked::<R>(
+        ms2_init_trajectories_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -9967,11 +9968,11 @@ pub fn init_trajectories<R: Runtime>(
 #[allow(clippy::assign_op_pattern)]
 #[cube(launch_unchecked)]
 fn ms2_init_trajectories_kernel(
-    traj_formula: &Array<u32>,
-    spectra_meta: &Array<u32>,
-    traj_meta: &mut Array<u32>,
-    state: &mut Array<u32>,
-    actions: &mut Array<u32>,
+    traj_formula: &[u32],
+    spectra_meta: &[u32],
+    traj_meta: &mut [u32],
+    state: &mut [u32],
+    actions: &mut [u32],
     per_spectrum: usize,
     steps: usize,
     atoms_n: usize,
@@ -10090,7 +10091,7 @@ pub fn validate_trajectories<R: Runtime>(
     let client = actions.client();
     let (count, dim, span) = launch_1d_spans(client, rows, steps * 4);
     unsafe {
-        ms2_validate_kernel::launch_unchecked::<R>(
+        ms2_validate_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -10121,10 +10122,10 @@ pub fn validate_trajectories<R: Runtime>(
 #[allow(clippy::assign_op_pattern)]
 #[cube(launch_unchecked)]
 fn ms2_validate_kernel(
-    actions: &mut Array<u32>,
-    traj_meta: &Array<u32>,
-    scratch: &mut Array<u32>,
-    atom_table: &Array<u32>,
+    actions: &mut [u32],
+    traj_meta: &[u32],
+    scratch: &mut [u32],
+    atom_table: &[u32],
     per_spectrum: usize,
     steps: usize,
     atoms_n: usize,
@@ -10232,7 +10233,7 @@ fn ms2_validate_kernel(
                             // keeps table-source results bit-identical (same
                             // row implies same counts) while distinguishing
                             // different enumerated formulas.
-                            let mut formula_same: u32 = 1u32;
+                            let mut formula_same = 1u32;
                             for e in 0..10usize {
                                 if budget_of(traj_meta, mbase, e)
                                     != budget_of(traj_meta, r2 * 14 + 2, e)
@@ -10298,11 +10299,11 @@ pub const STEP_PTR_RESID_ROWS: usize = 8;
 /// Lane per output element of [`step_embed`].
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_step_embed_kernel<F: Float + CubeElement>(
-    tables: &Array<F>,
-    token: &Array<u32>,
-    formula: &Array<F>,
-    out: &mut Array<F>,
+fn ms2_step_embed_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    tables: &[F],
+    token: &[u32],
+    formula: &[F],
+    out: &mut [F],
     d: usize,
     atoms_n: usize,
     position: usize,
@@ -10388,7 +10389,7 @@ pub fn step_embed<R: Runtime, E: FloatElem>(
     let lanes = out.len();
     let (count, dim, span) = launch_1d_spans(tables.client(), lanes, 1);
     unsafe {
-        ms2_step_embed_kernel::launch_unchecked::<E, R>(
+        ms2_step_embed_kernel::launch_unchecked::<E>(
             tables.client(),
             count,
             dim,
@@ -10412,11 +10413,11 @@ pub fn step_embed<R: Runtime, E: FloatElem>(
 /// rather than `hd` times.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_attn_scores_kernel<F: Float + CubeElement>(
-    q: &Array<F>,
-    k: &Array<F>,
-    mask: &Array<F>,
-    w: &mut Array<F>,
+fn ms2_attn_scores_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    q: &[F],
+    k: &[F],
+    mask: &[F],
+    w: &mut [F],
     d: usize,
     heads: usize,
     mem: usize,
@@ -10474,8 +10475,8 @@ fn ms2_attn_scores_kernel<F: Float + CubeElement>(
 /// scores in place — the row maximum, the sum of the shifted exponentials,
 /// then `exp(s - max) / sum` — each pass loading eight slots per round.
 #[cube(launch_unchecked)]
-fn ms2_attn_softmax_kernel<F: Float + CubeElement>(
-    w: &mut Array<F>,
+fn ms2_attn_softmax_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    w: &mut [F],
     mem: usize,
     lanes: usize,
     span: usize,
@@ -10563,11 +10564,11 @@ fn ms2_attn_softmax_kernel<F: Float + CubeElement>(
 /// slot takes the most negative finite value before the max shift.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_attn_weights_plane_kernel<F: Float + CubeElement, N: Size>(
-    q: &Array<Vector<F, N>>,
-    k: &Array<Vector<F, N>>,
-    mask: &Array<F>,
-    w: &mut Array<F>,
+fn ms2_attn_weights_plane_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    q: &[Vector<F, N>],
+    k: &[Vector<F, N>],
+    mask: &[F],
+    w: &mut [F],
     d_lines: usize,
     heads: usize,
     mem: usize,
@@ -10611,10 +10612,10 @@ fn ms2_attn_weights_plane_kernel<F: Float + CubeElement, N: Size>(
             for i in 0..hd_lines {
                 acc += q[q_at + i] * k[k_at + i];
             }
-            let mut dot = acc[0];
+            let mut dot = acc.extract(0usize);
             #[unroll]
             for l in 1..N::value() {
-                dot += acc[l];
+                dot += acc.extract(l);
             }
             v = dot * scale;
         }
@@ -10720,11 +10721,11 @@ pub fn attn_weights<R: Runtime, E: FloatElem>(
         return Ok(());
     }
     let hd = d / heads;
-    let line = line_size_for::<R, E>(q.client(), hd);
-    if let Some((count, dim, seg_bits)) = plane_segments_per_row::<R>(q.client(), rows * heads, mem)
+    let line = line_size_for::<E>(q.client(), hd);
+    if let Some((count, dim, seg_bits)) = plane_segments_per_row(q.client(), rows * heads, mem)
     {
         unsafe {
-            ms2_attn_weights_plane_kernel::launch_unchecked::<E, R>(
+            ms2_attn_weights_plane_kernel::launch_unchecked::<E>(
                 q.client(),
                 count,
                 dim,
@@ -10748,7 +10749,7 @@ pub fn attn_weights<R: Runtime, E: FloatElem>(
     let lanes = rows * heads * mem;
     let (count, dim, span) = launch_1d_spans(q.client(), lanes, hd);
     unsafe {
-        ms2_attn_scores_kernel::launch_unchecked::<E, R>(
+        ms2_attn_scores_kernel::launch_unchecked::<E>(
             q.client(),
             count,
             dim,
@@ -10768,7 +10769,7 @@ pub fn attn_weights<R: Runtime, E: FloatElem>(
     let lanes = rows * heads;
     let (count, dim, span) = launch_1d_spans(q.client(), lanes, 3 * mem);
     unsafe {
-        ms2_attn_softmax_kernel::launch_unchecked::<E, R>(
+        ms2_attn_softmax_kernel::launch_unchecked::<E>(
             q.client(),
             count,
             dim,
@@ -10784,10 +10785,10 @@ pub fn attn_weights<R: Runtime, E: FloatElem>(
 /// Lane per output element of [`attn_context`].
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_attn_context_kernel<F: Float + CubeElement>(
-    w: &Array<F>,
-    v: &Array<F>,
-    out: &mut Array<F>,
+fn ms2_attn_context_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    w: &[F],
+    v: &[F],
+    out: &mut [F],
     d: usize,
     heads: usize,
     mem: usize,
@@ -10876,7 +10877,7 @@ pub fn attn_context<R: Runtime, E: FloatElem>(
     let lanes = out.len();
     let (count, dim, span) = launch_1d_spans(w.client(), lanes, mem);
     unsafe {
-        ms2_attn_context_kernel::launch_unchecked::<E, R>(
+        ms2_attn_context_kernel::launch_unchecked::<E>(
             w.client(),
             count,
             dim,
@@ -10903,11 +10904,11 @@ pub fn attn_context<R: Runtime, E: FloatElem>(
 /// wrote, as [`ms2_attn_weights_plane_kernel`] does.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_attn_dscores_plane_kernel<F: Float + CubeElement, N: Size>(
-    dctx: &Array<Vector<F, N>>,
-    v: &Array<Vector<F, N>>,
-    w: &Array<F>,
-    ds: &mut Array<F>,
+fn ms2_attn_dscores_plane_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    dctx: &[Vector<F, N>],
+    v: &[Vector<F, N>],
+    w: &[F],
+    ds: &mut [F],
     d_lines: usize,
     heads: usize,
     mem: usize,
@@ -10948,10 +10949,10 @@ fn ms2_attn_dscores_plane_kernel<F: Float + CubeElement, N: Size>(
             for i in 0..hd_lines {
                 acc += dctx[g_at + i] * v[v_at + i];
             }
-            dw = acc[0];
+            dw = acc.extract(0usize);
             #[unroll]
             for l in 1..N::value() {
-                dw += acc[l];
+                dw += acc.extract(l);
             }
         }
         dot += wv * dw;
@@ -10981,11 +10982,11 @@ fn ms2_attn_dscores_plane_kernel<F: Float + CubeElement, N: Size>(
 /// the slots serially, for a device without planes.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_attn_dscores_kernel<F: Float + CubeElement>(
-    dctx: &Array<F>,
-    v: &Array<F>,
-    w: &Array<F>,
-    ds: &mut Array<F>,
+fn ms2_attn_dscores_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    dctx: &[F],
+    v: &[F],
+    w: &[F],
+    ds: &mut [F],
     d: usize,
     heads: usize,
     mem: usize,
@@ -11032,13 +11033,13 @@ fn ms2_attn_dscores_kernel<F: Float + CubeElement>(
 /// `dv = sum_t w[row, head, m] * dctx[row, c]`, each only when wanted.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_attn_dkv_kernel<F: Float + CubeElement>(
-    ds: &Array<F>,
-    w: &Array<F>,
-    q: &Array<F>,
-    dctx: &Array<F>,
-    dk: &mut Array<F>,
-    dv: &mut Array<F>,
+fn ms2_attn_dkv_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    ds: &[F],
+    w: &[F],
+    q: &[F],
+    dctx: &[F],
+    dk: &mut [F],
+    dv: &mut [F],
     d: usize,
     heads: usize,
     mem: usize,
@@ -11146,12 +11147,12 @@ pub fn attn_backward<R: Runtime, E: FloatElem>(
     let scale = E::from_scalar(1.0 / (hd as f32).sqrt());
     let ds = if want_q || want_k {
         let ds = Tensor::<R, E>::empty(w.shape().clone(), w.device());
-        let line = line_size_for::<R, E>(q.client(), hd);
+        let line = line_size_for::<E>(q.client(), hd);
         if let Some((count, dim, seg_bits)) =
-            plane_segments_per_row::<R>(q.client(), rows * heads, mem)
+            plane_segments_per_row(q.client(), rows * heads, mem)
         {
             unsafe {
-                ms2_attn_dscores_plane_kernel::launch_unchecked::<E, R>(
+                ms2_attn_dscores_plane_kernel::launch_unchecked::<E>(
                     q.client(),
                     count,
                     dim,
@@ -11174,7 +11175,7 @@ pub fn attn_backward<R: Runtime, E: FloatElem>(
             let lanes = rows * heads;
             let (count, dim, span) = launch_1d_spans(q.client(), lanes, mem * (hd + 2));
             unsafe {
-                ms2_attn_dscores_kernel::launch_unchecked::<E, R>(
+                ms2_attn_dscores_kernel::launch_unchecked::<E>(
                     q.client(),
                     count,
                     dim,
@@ -11208,7 +11209,7 @@ pub fn attn_backward<R: Runtime, E: FloatElem>(
         // `ds` is only read when `dk` is wanted; `w` stands in otherwise.
         let ds_arg = ds.as_ref().unwrap_or(w);
         unsafe {
-            ms2_attn_dkv_kernel::launch_unchecked::<E, R>(
+            ms2_attn_dkv_kernel::launch_unchecked::<E>(
                 q.client(),
                 count,
                 dim,
@@ -11238,12 +11239,12 @@ pub fn attn_backward<R: Runtime, E: FloatElem>(
 /// Lane per row of [`atom_key_update`].
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_atom_key_kernel<F: Float + CubeElement>(
-    token: &Array<u32>,
-    grammar_state: &Array<u32>,
-    src: &Array<F>,
-    atom_keys: &mut Array<F>,
-    resid_ids: &mut Array<u32>,
+fn ms2_atom_key_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    token: &[u32],
+    grammar_state: &[u32],
+    src: &[F],
+    atom_keys: &mut [F],
+    resid_ids: &mut [u32],
     atoms_n: usize,
     d: usize,
     state_width: usize,
@@ -11343,7 +11344,7 @@ pub fn atom_key_update<R: Runtime, E: FloatElem>(
     let client = token.client();
     let (count, dim, span) = launch_1d_spans(client, rows, d + a);
     unsafe {
-        ms2_atom_key_kernel::launch_unchecked::<E, R>(
+        ms2_atom_key_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -11404,13 +11405,13 @@ pub fn step_head_layout(d: usize) -> StepHeadLayout {
 /// Lane per packed logit of [`step_logits_pack`].
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_step_logits_kernel<F: Float + CubeElement>(
-    heads: &Array<F>,
-    atom_keys: &Array<F>,
-    resid_ids: &Array<u32>,
-    cross: &Array<F>,
-    bias: &Array<F>,
-    logits: &mut Array<F>,
+fn ms2_step_logits_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    heads: &[F],
+    atom_keys: &[F],
+    resid_ids: &[u32],
+    cross: &[F],
+    bias: &[F],
+    logits: &mut [F],
     atoms_n: usize,
     d: usize,
     heads_width: usize,
@@ -11563,7 +11564,7 @@ pub fn step_logits_pack<R: Runtime, E: FloatElem>(
     let lanes = logits.len();
     let (count, dim, span) = launch_1d_spans(heads.client(), lanes, 8);
     unsafe {
-        ms2_step_logits_kernel::launch_unchecked::<E, R>(
+        ms2_step_logits_kernel::launch_unchecked::<E>(
             heads.client(),
             count,
             dim,
@@ -11590,10 +11591,10 @@ pub fn step_logits_pack<R: Runtime, E: FloatElem>(
 /// Lane per element of [`freeze_rows`].
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_freeze_rows_kernel<F: Float + CubeElement>(
-    new_t: &mut Array<F>,
-    old_t: &Array<F>,
-    state: &Array<u32>,
+fn ms2_freeze_rows_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    new_t: &mut [F],
+    old_t: &[F],
+    state: &[u32],
     width: usize,
     state_width: usize,
     stop_col: usize,
@@ -11622,10 +11623,10 @@ fn ms2_freeze_rows_kernel<F: Float + CubeElement>(
 /// eight values are loaded in one block before they are stored.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_freeze_rows8_kernel<F: Float + CubeElement>(
-    new_t: &mut Array<F>,
-    old_t: &Array<F>,
-    state: &Array<u32>,
+fn ms2_freeze_rows8_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    new_t: &mut [F],
+    old_t: &[F],
+    state: &[u32],
     chunks_per_row: usize,
     state_width: usize,
     stop_col: usize,
@@ -11667,12 +11668,12 @@ fn ms2_freeze_rows8_kernel<F: Float + CubeElement>(
 /// chunk.
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn ms2_freeze_pair8_kernel<F: Float + CubeElement>(
-    new_a: &mut Array<F>,
-    old_a: &Array<F>,
-    new_b: &mut Array<F>,
-    old_b: &Array<F>,
-    state: &Array<u32>,
+fn ms2_freeze_pair8_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    new_a: &mut [F],
+    old_a: &[F],
+    new_b: &mut [F],
+    old_b: &[F],
+    state: &[u32],
     chunks_per_row_a: usize,
     chunks_per_row_b: usize,
     lanes_a: usize,
@@ -11792,7 +11793,7 @@ pub fn freeze_rows<R: Runtime, E: FloatElem>(
         let lanes = elems / 8;
         let (count, dim, span) = launch_1d_spans(new_t.client(), lanes, 8);
         unsafe {
-            ms2_freeze_rows8_kernel::launch_unchecked::<E, R>(
+            ms2_freeze_rows8_kernel::launch_unchecked::<E>(
                 new_t.client(),
                 count,
                 dim,
@@ -11810,7 +11811,7 @@ pub fn freeze_rows<R: Runtime, E: FloatElem>(
     }
     let (count, dim, span) = launch_1d_spans(new_t.client(), elems, 1);
     unsafe {
-        ms2_freeze_rows_kernel::launch_unchecked::<E, R>(
+        ms2_freeze_rows_kernel::launch_unchecked::<E>(
             new_t.client(),
             count,
             dim,
@@ -11859,7 +11860,7 @@ pub fn freeze_rows_pair<R: Runtime, E: FloatElem>(
     let lanes = lanes_a.max(lanes_b);
     let (count, dim, span) = launch_1d_spans(new_a.client(), lanes, 16);
     unsafe {
-        ms2_freeze_pair8_kernel::launch_unchecked::<E, R>(
+        ms2_freeze_pair8_kernel::launch_unchecked::<E>(
             new_a.client(),
             count,
             dim,

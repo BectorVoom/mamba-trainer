@@ -6,7 +6,7 @@
 //! device. Training conditions on the true parent formula (contracts §7.2):
 //! the budget of every target slot is the parent composition.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::{Device, FloatElem};
 use crate::error::{Error, Result};

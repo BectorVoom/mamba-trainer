@@ -32,7 +32,7 @@
 
 use std::collections::BTreeMap;
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 use serde_json::{Value, json};
 
 use crate::autograd::Var;

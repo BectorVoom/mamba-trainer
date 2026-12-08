@@ -27,6 +27,7 @@
 //! multiplying with a mask. Loop-carried variables start from literals or
 //! buffer loads, never a plain copy of a scalar argument.
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d_spans};
@@ -48,9 +49,9 @@ pub const ION_CLASS_MAX: usize = 8;
 /// `kept` and `status` are unconditionally loaded from the row's `ion_meta`
 /// words and the guards apply where the value is used.
 #[cube(launch_unchecked)]
-fn ms2_ion_class_mask_kernel<F: Float + CubeElement>(
-    ion_meta: &Array<u32>,
-    mask: &mut Array<F>,
+fn ms2_ion_class_mask_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    ion_meta: &[u32],
+    mask: &mut [F],
     j: u32,
     lanes: usize,
     span: usize,
@@ -69,7 +70,7 @@ fn ms2_ion_class_mask_kernel<F: Float + CubeElement>(
         let col = lane - row * width;
         let kept = ion_meta[(row * 4u32 + 2u32) as usize];
         let status = ion_meta[(row * 4u32 + 3u32) as usize];
-        let mut unavailable: u32 = 0u32;
+        let mut unavailable = 0u32;
         if status & 4u32 != 0u32 {
             unavailable = 1u32;
         }
@@ -162,7 +163,7 @@ pub fn ion_class_mask_into<R: Runtime, E: FloatElem>(
     let client = ion_meta.client();
     let (count, dim, span) = launch_1d_spans(client, lanes, j + 1);
     unsafe {
-        ms2_ion_class_mask_kernel::launch_unchecked::<E, R>(
+        ms2_ion_class_mask_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,

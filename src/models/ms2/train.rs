@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 use serde::{Deserialize, Serialize};
 
 use crate::autograd::{Grads, Var, cat, no_grad};

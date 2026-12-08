@@ -24,7 +24,7 @@
 //! coming from whatever the previous window left behind. [`TrajectoryBuffer::reset_mask`]
 //! performs exactly that shift, so no caller has to get it right twice.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::{Device, FloatElem};
 use crate::error::{Error, Result};

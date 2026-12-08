@@ -6,6 +6,7 @@
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::{Device, FloatElem, launch_1d, line_size_for};
 use crate::error::{Error, Result};
@@ -14,7 +15,7 @@ use crate::tensor::shape::Shape;
 
 /// A dense `u32` tensor: token ids, class targets, argmax results.
 pub struct IdTensor<R: Runtime> {
-    handle: Handle,
+    pub(crate) handle: Handle,
     shape: Shape,
     device: Device<R>,
     /// Fresh-buffer bytes this value accounts for in
@@ -174,9 +175,7 @@ impl<R: Runtime> IdTensor<R> {
 
     /// [`IdTensor::to_vec`], returning a failed launch as an error.
     pub fn try_to_vec(&self) -> Result<Vec<u32>> {
-        crate::backend::check_launches(&self.device)?;
-        crate::backend::count_read();
-        let bytes = crate::backend::read_handle(&self.device, &self.handle);
+        let bytes = crate::backend::read_handle(&self.device, &self.handle)?;
         Ok(u32::from_bytes(&bytes)[..self.shape.num_elements()].to_vec())
     }
 
@@ -221,11 +220,11 @@ impl<R: Runtime> IdTensor<R> {
     /// Public for the same reason [`crate::tensor::Tensor::arg`] is: a caller
     /// writing its own rollout kernel has to bind the trajectory buffer's action
     /// column, and that is an `IdTensor`.
-    pub fn arg(&self) -> ArrayArg<R> {
-        unsafe { ArrayArg::from_raw_parts(self.handle.clone(), self.len()) }
+    pub fn arg(&self) -> BufferArg {
+        unsafe { BufferArg::from_raw_parts(self.handle.clone(), self.len()) }
     }
 
-    pub(crate) fn client(&self) -> &ComputeClient<R> {
+    pub(crate) fn client(&self) -> &Client {
         self.device.client()
     }
 }
@@ -293,7 +292,6 @@ pub fn read_all_mixed<R: Runtime, E: FloatElem>(
         // Nothing to read: all slices are empty.
         return Ok((Vec::new(), Vec::new(), Vec::new()));
     };
-    crate::backend::check_launches(device)?;
 
     // An empty buffer has nothing to read, and the zero-length slice a read returns
     // is not aligned for its element, which `from_bytes` refuses by panicking.
@@ -314,7 +312,7 @@ pub fn read_all_mixed<R: Runtime, E: FloatElem>(
                 .map(|t| t.handle.clone()),
         )
         .collect();
-    let mut bytes = crate::backend::read_handles(device, handles).into_iter();
+    let mut bytes = crate::backend::read_handles(device, handles)?.into_iter();
 
     let ids = ids
         .iter()
@@ -345,14 +343,20 @@ pub fn read_all_mixed<R: Runtime, E: FloatElem>(
 }
 
 #[cube(launch_unchecked)]
-fn ids_to_float_kernel<F: Float + CubeElement>(ids: &Array<u32>, out: &mut Array<F>) {
+fn ids_to_float_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    ids: &[u32],
+    out: &mut [F],
+) {
     if ABSOLUTE_POS < out.len() {
         out[ABSOLUTE_POS] = F::cast_from(ids[ABSOLUTE_POS]);
     }
 }
 
 #[cube(launch_unchecked)]
-fn float_to_ids_kernel<F: Float + CubeElement>(input: &Array<F>, out: &mut Array<u32>) {
+fn float_to_ids_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    input: &[F],
+    out: &mut [u32],
+) {
     if ABSOLUTE_POS < out.len() {
         // Round to nearest rather than truncate: an id that arrived through a float
         // may be `2.9999998` rather than `3`, and truncating would silently pick the
@@ -363,8 +367,8 @@ fn float_to_ids_kernel<F: Float + CubeElement>(input: &Array<F>, out: &mut Array
 
 #[cube(launch_unchecked)]
 fn slice_ids_kernel(
-    input: &Array<u32>,
-    output: &mut Array<u32>,
+    input: &[u32],
+    output: &mut [u32],
     src_axis_len: usize,
     dst_axis_len: usize,
     inner: usize,
@@ -415,7 +419,7 @@ pub fn slice_ids_along<R: Runtime>(
     }
     let (count, dim) = launch_1d(input.client(), n, 1);
     unsafe {
-        slice_ids_kernel::launch_unchecked::<R>(
+        slice_ids_kernel::launch_unchecked(
             input.client(),
             count,
             dim,
@@ -439,13 +443,7 @@ pub fn ids_to_float<R: Runtime, E: FloatElem>(ids: &IdTensor<R>) -> Tensor<R, E>
     }
     let (count, dim) = launch_1d(ids.client(), n, 1);
     unsafe {
-        ids_to_float_kernel::launch_unchecked::<E, R>(
-            ids.client(),
-            count,
-            dim,
-            ids.arg(),
-            out.arg(),
-        );
+        ids_to_float_kernel::launch_unchecked::<E>(ids.client(), count, dim, ids.arg(), out.arg());
     }
     out
 }
@@ -459,7 +457,7 @@ pub fn float_to_ids<R: Runtime, E: FloatElem>(input: &Tensor<R, E>) -> IdTensor<
     }
     let (count, dim) = launch_1d(input.client(), n, 1);
     unsafe {
-        float_to_ids_kernel::launch_unchecked::<E, R>(
+        float_to_ids_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -473,10 +471,10 @@ pub fn float_to_ids<R: Runtime, E: FloatElem>(input: &Tensor<R, E>) -> IdTensor<
 /// Rows are contiguous runs of `width`, so a unit can copy a whole [`Vector`] of a
 /// row at a time; `width` is then counted in vectors.
 #[cube(launch_unchecked)]
-fn gather_rows_kernel<F: Float + CubeElement, N: Size>(
-    table: &Array<Vector<F, N>>,
-    ids: &Array<u32>,
-    output: &mut Array<Vector<F, N>>,
+fn gather_rows_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    table: &[Vector<F, N>],
+    ids: &[u32],
+    output: &mut [Vector<F, N>],
     width: usize,
 ) {
     if ABSOLUTE_POS < output.len() {
@@ -503,10 +501,10 @@ pub fn gather_rows<R: Runtime, E: FloatElem>(
     if n == 0 {
         return Ok(out);
     }
-    let line = line_size_for::<R, E>(table.client(), width);
+    let line = line_size_for::<E>(table.client(), width);
     let (count, dim) = launch_1d(table.client(), n / line, line);
     unsafe {
-        gather_rows_kernel::launch_unchecked::<E, R>(
+        gather_rows_kernel::launch_unchecked::<E>(
             table.client(),
             count,
             dim,
@@ -526,12 +524,7 @@ pub fn gather_rows<R: Runtime, E: FloatElem>(
 /// widths this serves — a trajectory record, a grammar row — are not
 /// multiples of a line size), so `width` counts words.
 #[cube(launch_unchecked)]
-fn gather_rows_ids_kernel(
-    table: &Array<u32>,
-    ids: &Array<u32>,
-    output: &mut Array<u32>,
-    width: usize,
-) {
+fn gather_rows_ids_kernel(table: &[u32], ids: &[u32], output: &mut [u32], width: usize) {
     if ABSOLUTE_POS < output.len() {
         let row = ABSOLUTE_POS / width;
         let col = ABSOLUTE_POS % width;
@@ -561,7 +554,7 @@ pub fn gather_rows_ids<R: Runtime>(table: &IdTensor<R>, ids: &IdTensor<R>) -> Re
     }
     let (count, dim) = launch_1d(table.client(), n, 1);
     unsafe {
-        gather_rows_ids_kernel::launch_unchecked::<R>(
+        gather_rows_ids_kernel::launch_unchecked(
             table.client(),
             count,
             dim,
@@ -608,12 +601,12 @@ pub fn check_gather_ids<R: Runtime>(ids: &IdTensor<R>, num_rows: usize) -> Resul
 const SCATTER_CHUNK_MEMBERS: usize = 32;
 
 #[cube(launch_unchecked)]
-fn bucket_scatter_add_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    rows: &Array<u32>,
-    offsets: &Array<u32>,
-    members: &Array<u32>,
-    output: &mut Array<Vector<F, N>>,
+fn bucket_scatter_add_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    rows: &[u32],
+    offsets: &[u32],
+    members: &[u32],
+    output: &mut [Vector<F, N>],
     width: usize,
     num_buckets: usize,
 ) {
@@ -634,11 +627,11 @@ fn bucket_scatter_add_kernel<F: Float + CubeElement, N: Size>(
 /// Lane per (chunk, column): the sum of the chunk's gradient rows, in
 /// member order, into `partial[chunk, col]`.
 #[cube(launch_unchecked)]
-fn bucket_scatter_partial_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    chunk_offsets: &Array<u32>,
-    members: &Array<u32>,
-    partial: &mut Array<Vector<F, N>>,
+fn bucket_scatter_partial_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    chunk_offsets: &[u32],
+    members: &[u32],
+    partial: &mut [Vector<F, N>],
     width: usize,
     num_chunks: usize,
 ) {
@@ -658,11 +651,11 @@ fn bucket_scatter_partial_kernel<F: Float + CubeElement, N: Size>(
 /// Lane per (bucket, column): the bucket's chunk partials summed in
 /// chunk order into `output[rows[bucket], col]`.
 #[cube(launch_unchecked)]
-fn bucket_chunk_sum_kernel<F: Float + CubeElement, N: Size>(
-    partial: &Array<Vector<F, N>>,
-    rows: &Array<u32>,
-    bucket_chunks: &Array<u32>,
-    output: &mut Array<Vector<F, N>>,
+fn bucket_chunk_sum_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    partial: &[Vector<F, N>],
+    rows: &[u32],
+    bucket_chunks: &[u32],
+    output: &mut [Vector<F, N>],
     width: usize,
     num_buckets: usize,
 ) {
@@ -690,7 +683,10 @@ pub fn scatter_add_rows<R: Runtime, E: FloatElem>(
 ) -> Result<Tensor<R, E>> {
     if ids.is_empty() {
         let width = grad.shape.dim_from_end(0);
-        return Ok(Tensor::<R, E>::zeros(Shape::new(vec![num_rows, width]), grad.device()));
+        return Ok(Tensor::<R, E>::zeros(
+            Shape::new(vec![num_rows, width]),
+            grad.device(),
+        ));
     }
     // Ids uploaded with `IdTensor::from_host` carry their host copy: no read,
     // so the backward pass that calls this never waits for the device.
@@ -753,7 +749,7 @@ pub fn scatter_add_rows_host<R: Runtime, E: FloatElem>(
         return Ok(out);
     }
     let client = grad.client();
-    let line = line_size_for::<R, E>(client, width);
+    let line = line_size_for::<E>(client, width);
     let longest = (0..num_buckets)
         .map(|b| (offsets[b + 1] - offsets[b]) as usize)
         .max()
@@ -778,24 +774,21 @@ pub fn scatter_add_rows_host<R: Runtime, E: FloatElem>(
         let chunk_offsets_h = client.create_from_slice(u32::as_bytes(&chunk_offsets));
         let bucket_chunks_h = client.create_from_slice(u32::as_bytes(&bucket_chunks));
         let members_h = client.create_from_slice(u32::as_bytes(&members));
-        let partial = Tensor::<R, E>::empty(
-            Shape::new(vec![num_chunks, width]),
-            grad.device(),
-        );
+        let partial = Tensor::<R, E>::empty(Shape::new(vec![num_chunks, width]), grad.device());
         let (count, dim) = launch_1d(
             client,
             num_chunks * (width / line),
             SCATTER_CHUNK_MEMBERS * line,
         );
         unsafe {
-            bucket_scatter_partial_kernel::launch_unchecked::<E, R>(
+            bucket_scatter_partial_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
                 line,
                 grad.arg(),
-                ArrayArg::from_raw_parts(chunk_offsets_h, chunk_offsets.len()),
-                ArrayArg::from_raw_parts(members_h, members.len()),
+                BufferArg::from_raw_parts(chunk_offsets_h, chunk_offsets.len()),
+                BufferArg::from_raw_parts(members_h, members.len()),
                 partial.arg(),
                 width / line,
                 num_chunks,
@@ -807,14 +800,14 @@ pub fn scatter_add_rows_host<R: Runtime, E: FloatElem>(
             num_chunks.div_ceil(num_buckets) * line,
         );
         unsafe {
-            bucket_chunk_sum_kernel::launch_unchecked::<E, R>(
+            bucket_chunk_sum_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
                 line,
                 partial.arg(),
-                ArrayArg::from_raw_parts(rows_h, rows.len()),
-                ArrayArg::from_raw_parts(bucket_chunks_h, bucket_chunks.len()),
+                BufferArg::from_raw_parts(rows_h, rows.len()),
+                BufferArg::from_raw_parts(bucket_chunks_h, bucket_chunks.len()),
                 out.arg(),
                 width / line,
                 num_buckets,
@@ -832,15 +825,15 @@ pub fn scatter_add_rows_host<R: Runtime, E: FloatElem>(
     let lanes = num_buckets * (width / line);
     let (count, dim) = launch_1d(client, lanes, members.len().div_ceil(num_buckets) * line);
     unsafe {
-        bucket_scatter_add_kernel::launch_unchecked::<E, R>(
+        bucket_scatter_add_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
             line,
             grad.arg(),
-            ArrayArg::from_raw_parts(rows_h, rows.len()),
-            ArrayArg::from_raw_parts(offsets_h, offsets.len()),
-            ArrayArg::from_raw_parts(members_h, members.len()),
+            BufferArg::from_raw_parts(rows_h, rows.len()),
+            BufferArg::from_raw_parts(offsets_h, offsets.len()),
+            BufferArg::from_raw_parts(members_h, members.len()),
             out.arg(),
             width / line,
             num_buckets,
@@ -850,7 +843,11 @@ pub fn scatter_add_rows_host<R: Runtime, E: FloatElem>(
 }
 
 #[cube(launch_unchecked)]
-fn one_hot_kernel<F: Float + CubeElement>(ids: &Array<u32>, output: &mut Array<F>, classes: usize) {
+fn one_hot_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    ids: &[u32],
+    output: &mut [F],
+    classes: usize,
+) {
     if ABSOLUTE_POS < output.len() {
         let row = ABSOLUTE_POS / classes;
         let col = ABSOLUTE_POS % classes;
@@ -876,7 +873,7 @@ pub fn one_hot<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(ids.client(), n, 1);
     unsafe {
-        one_hot_kernel::launch_unchecked::<E, R>(
+        one_hot_kernel::launch_unchecked::<E>(
             ids.client(),
             count,
             dim,
@@ -889,10 +886,10 @@ pub fn one_hot<R: Runtime, E: FloatElem>(
 }
 
 #[cube(launch_unchecked)]
-fn take_along_last_kernel<F: Float + CubeElement>(
-    input: &Array<F>,
-    ids: &Array<u32>,
-    output: &mut Array<F>,
+fn take_along_last_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    input: &[F],
+    ids: &[u32],
+    output: &mut [F],
     last: usize,
 ) {
     if ABSOLUTE_POS < output.len() {
@@ -914,7 +911,7 @@ pub fn take_along_last<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(input.client(), n, 1);
     unsafe {
-        take_along_last_kernel::launch_unchecked::<E, R>(
+        take_along_last_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -937,13 +934,7 @@ pub fn take_along_last<R: Runtime, E: FloatElem>(
 /// of a batched action vector, and putting a worker's labels back into a batched
 /// one.
 #[cube(launch_unchecked)]
-fn copy_ids_kernel(
-    src: &Array<u32>,
-    dst: &mut Array<u32>,
-    src_offset: usize,
-    dst_offset: usize,
-    len: usize,
-) {
+fn copy_ids_kernel(src: &[u32], dst: &mut [u32], src_offset: usize, dst_offset: usize, len: usize) {
     if ABSOLUTE_POS < len {
         dst[dst_offset + ABSOLUTE_POS] = src[src_offset + ABSOLUTE_POS];
     }
@@ -969,7 +960,7 @@ fn copy_ids_into<R: Runtime>(
     }
     let (count, dim) = launch_1d(src.client(), len, 1);
     unsafe {
-        copy_ids_kernel::launch_unchecked::<R>(
+        copy_ids_kernel::launch_unchecked(
             src.client(),
             count,
             dim,

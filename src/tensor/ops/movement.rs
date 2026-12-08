@@ -28,6 +28,7 @@
 //! axis, such as the trailing swap in `[0, 1, 2, 4, 3]` — still runs the scalar
 //! kernel, which is the honest cost of moving those bytes.
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d, line_size_for};
@@ -36,10 +37,10 @@ use crate::tensor::base::Tensor;
 use crate::tensor::shape::{MAX_RANK, Shape};
 
 #[cube(launch_unchecked)]
-fn strided_copy_kernel<F: Float + CubeElement>(
-    input: &Array<F>,
-    output: &mut Array<F>,
-    meta: &Array<u32>,
+fn strided_copy_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    input: &[F],
+    output: &mut [F],
+    meta: &[u32],
     rank: usize,
 ) {
     if ABSOLUTE_POS < output.len() {
@@ -63,10 +64,10 @@ fn strided_copy_kernel<F: Float + CubeElement>(
 /// is legal precisely because the innermost source stride is `1`: every other stride
 /// is then a multiple of that axis's extent, and the width divides it.
 #[cube(launch_unchecked)]
-fn strided_copy_vec_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    output: &mut Array<Vector<F, N>>,
-    meta: &Array<u32>,
+fn strided_copy_vec_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
+    meta: &[u32],
     rank: usize,
 ) {
     if ABSOLUTE_POS < output.len() {
@@ -133,7 +134,7 @@ fn strided_copy<R: Runtime, E: FloatElem>(
     // them a vector at a time.
     let innermost = *dims.last().expect("at least one axis");
     let line = if strides.last() == Some(&1) {
-        line_size_for::<R, E>(input.client(), innermost)
+        line_size_for::<E>(input.client(), innermost)
     } else {
         1
     };
@@ -156,24 +157,24 @@ fn strided_copy<R: Runtime, E: FloatElem>(
     let (count, dim) = launch_1d(input.client(), n / line, rank);
     unsafe {
         if line > 1 {
-            strided_copy_vec_kernel::launch_unchecked::<E, R>(
+            strided_copy_vec_kernel::launch_unchecked::<E>(
                 input.client(),
                 count,
                 dim,
                 line,
                 input.arg(),
                 out.arg(),
-                ArrayArg::from_raw_parts(meta_handle, meta.len()),
+                BufferArg::from_raw_parts(meta_handle, meta.len()),
                 rank,
             );
         } else {
-            strided_copy_kernel::launch_unchecked::<E, R>(
+            strided_copy_kernel::launch_unchecked::<E>(
                 input.client(),
                 count,
                 dim,
                 input.arg(),
                 out.arg(),
-                ArrayArg::from_raw_parts(meta_handle, meta.len()),
+                BufferArg::from_raw_parts(meta_handle, meta.len()),
                 rank,
             );
         }
@@ -273,9 +274,9 @@ pub fn flip<R: Runtime, E: FloatElem>(input: &Tensor<R, E>, axis: usize) -> Resu
 }
 
 #[cube(launch_unchecked)]
-fn flip_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    output: &mut Array<Vector<F, N>>,
+fn flip_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
     axis_len: usize,
     inner: usize,
 ) {
@@ -300,10 +301,10 @@ fn flip_impl<R: Runtime, E: FloatElem>(
     if n == 0 {
         return Ok(out);
     }
-    let line = line_size_for::<R, E>(input.client(), inner);
+    let line = line_size_for::<E>(input.client(), inner);
     let (count, dim) = launch_1d(input.client(), n / line, line);
     unsafe {
-        flip_kernel::launch_unchecked::<E, R>(
+        flip_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -318,10 +319,10 @@ fn flip_impl<R: Runtime, E: FloatElem>(
 }
 
 #[cube(launch_unchecked)]
-fn reverse_bands_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    output: &mut Array<Vector<F, N>>,
-    bands: &Array<u32>,
+fn reverse_bands_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
+    bands: &[u32],
     n_bands: usize,
     axis_len: usize,
     inner: usize,
@@ -397,7 +398,7 @@ pub fn reverse_bands<R: Runtime, E: FloatElem>(
     for &(start, end) in reversed {
         aligned = gcd(aligned, gcd(start, end));
     }
-    let line = line_size_for::<R, E>(input.client(), aligned);
+    let line = line_size_for::<E>(input.client(), aligned);
 
     let mut meta = Vec::with_capacity(reversed.len() * 2);
     for &(start, end) in reversed {
@@ -407,14 +408,14 @@ pub fn reverse_bands<R: Runtime, E: FloatElem>(
     let meta_handle = crate::backend::meta_handle(input.device(), &meta);
     let (count, dim) = launch_1d(input.client(), n / line, line);
     unsafe {
-        reverse_bands_kernel::launch_unchecked::<E, R>(
+        reverse_bands_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
             line,
             input.arg(),
             out.arg(),
-            ArrayArg::from_raw_parts(meta_handle, meta.len()),
+            BufferArg::from_raw_parts(meta_handle, meta.len()),
             reversed.len(),
             axis_len,
             inner / line,
@@ -507,11 +508,11 @@ impl<R: Runtime> RaggedLengths<R> {
 }
 
 #[cube(launch_unchecked)]
-fn reverse_bands_ragged_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    output: &mut Array<Vector<F, N>>,
-    bands: &Array<u32>,
-    lengths: &Array<u32>,
+fn reverse_bands_ragged_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
+    bands: &[u32],
+    lengths: &[u32],
     n_bands: usize,
     axis_len: usize,
     inner: usize,
@@ -596,7 +597,7 @@ pub fn reverse_bands_ragged<R: Runtime, E: FloatElem>(
     for &(start, end) in reversed {
         aligned = gcd(aligned, gcd(start, end));
     }
-    let line = line_size_for::<R, E>(input.client(), aligned);
+    let line = line_size_for::<E>(input.client(), aligned);
     let mut meta = Vec::with_capacity(reversed.len() * 2);
     for &(start, end) in reversed {
         meta.push((start / line) as u32);
@@ -607,14 +608,14 @@ pub fn reverse_bands_ragged<R: Runtime, E: FloatElem>(
     // SAFETY: one length per row (checked above), each clamped to the axis in
     // the kernel; bands lie inside the inner extent (checked above).
     unsafe {
-        reverse_bands_ragged_kernel::launch_unchecked::<E, R>(
+        reverse_bands_ragged_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
             line,
             input.arg(),
             out.arg(),
-            ArrayArg::from_raw_parts(meta_handle, meta.len()),
+            BufferArg::from_raw_parts(meta_handle, meta.len()),
             lengths.ids().arg(),
             reversed.len(),
             axis_len,
@@ -625,9 +626,9 @@ pub fn reverse_bands_ragged<R: Runtime, E: FloatElem>(
 }
 
 #[cube(launch_unchecked)]
-fn slice_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    output: &mut Array<Vector<F, N>>,
+fn slice_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
     src_axis_len: usize,
     dst_axis_len: usize,
     inner: usize,
@@ -675,10 +676,10 @@ pub fn slice<R: Runtime, E: FloatElem>(
     if n == 0 {
         return Ok(out);
     }
-    let line = line_size_for::<R, E>(input.client(), inner);
+    let line = line_size_for::<E>(input.client(), inner);
     let (count, dim) = launch_1d(input.client(), n / line, line);
     unsafe {
-        slice_kernel::launch_unchecked::<E, R>(
+        slice_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -752,14 +753,14 @@ const MAX_SPLIT_BANDS: usize = 6;
 /// the bands below the one this element belongs to.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn split_bands_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    out0: &mut Array<Vector<F, N>>,
-    out1: &mut Array<Vector<F, N>>,
-    out2: &mut Array<Vector<F, N>>,
-    out3: &mut Array<Vector<F, N>>,
-    out4: &mut Array<Vector<F, N>>,
-    out5: &mut Array<Vector<F, N>>,
+fn split_bands_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    out0: &mut [Vector<F, N>],
+    out1: &mut [Vector<F, N>],
+    out2: &mut [Vector<F, N>],
+    out3: &mut [Vector<F, N>],
+    out4: &mut [Vector<F, N>],
+    out5: &mut [Vector<F, N>],
     axis_len: usize,
     inner: usize,
     w0: usize,
@@ -825,14 +826,14 @@ fn split_bands_kernel<F: Float + CubeElement, N: Size>(
 /// of one output in a single launch. Extents are in vectors, as there.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn cat_bands_kernel<F: Float + CubeElement, N: Size>(
-    in0: &Array<Vector<F, N>>,
-    in1: &Array<Vector<F, N>>,
-    in2: &Array<Vector<F, N>>,
-    in3: &Array<Vector<F, N>>,
-    in4: &Array<Vector<F, N>>,
-    in5: &Array<Vector<F, N>>,
-    output: &mut Array<Vector<F, N>>,
+fn cat_bands_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    in0: &[Vector<F, N>],
+    in1: &[Vector<F, N>],
+    in2: &[Vector<F, N>],
+    in3: &[Vector<F, N>],
+    in4: &[Vector<F, N>],
+    in5: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
     axis_len: usize,
     w0: usize,
     w1: usize,
@@ -867,9 +868,9 @@ fn cat_bands_kernel<F: Float + CubeElement, N: Size>(
 }
 
 #[cube(launch_unchecked)]
-fn write_slice_kernel<F: Float + CubeElement, N: Size>(
-    src: &Array<Vector<F, N>>,
-    dst: &mut Array<Vector<F, N>>,
+fn write_slice_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    src: &[Vector<F, N>],
+    dst: &mut [Vector<F, N>],
     dst_axis_len: usize,
     src_axis_len: usize,
     inner: usize,
@@ -920,12 +921,12 @@ pub fn cat<R: Runtime, E: FloatElem>(parts: &[Tensor<R, E>], axis: usize) -> Res
         let run = parts
             .iter()
             .fold(0usize, |acc, p| gcd(acc, p.shape.dim(axis) * inner));
-        let line = line_size_for::<R, E>(parts[0].client(), run);
+        let line = line_size_for::<E>(parts[0].client(), run);
         let (count, dim) = launch_1d(parts[0].client(), out.len() / line, line);
         let slot = |i: usize| parts.get(i).unwrap_or(&parts[0]).arg();
         let width = |i: usize| parts.get(i).map_or(0, |p| p.shape.dim(axis) * inner / line);
         unsafe {
-            cat_bands_kernel::launch_unchecked::<E, R>(
+            cat_bands_kernel::launch_unchecked::<E>(
                 parts[0].client(),
                 count,
                 dim,
@@ -949,14 +950,14 @@ pub fn cat<R: Runtime, E: FloatElem>(parts: &[Tensor<R, E>], axis: usize) -> Res
         return Ok(out);
     }
 
-    let line = line_size_for::<R, E>(parts[0].client(), inner);
+    let line = line_size_for::<E>(parts[0].client(), inner);
     let mut offset = 0usize;
     for p in parts {
         let n = p.len();
         if n > 0 {
             let (count, dim) = launch_1d(p.client(), n / line, line);
             unsafe {
-                write_slice_kernel::launch_unchecked::<E, R>(
+                write_slice_kernel::launch_unchecked::<E>(
                     p.client(),
                     count,
                     dim,
@@ -1055,7 +1056,7 @@ fn split_fused<R: Runtime, E: FloatElem>(
     // in vectors; the element mapping is unchanged.
     let inner = input.shape.inner(axis);
     let run = sizes.iter().fold(0usize, |acc, &w| gcd(acc, w * inner));
-    let line = line_size_for::<R, E>(input.client(), run);
+    let line = line_size_for::<E>(input.client(), run);
     let (count, dim) = launch_1d(input.client(), n / line, line);
     let axis_lines = input.shape.dim(axis) * inner / line;
 
@@ -1064,7 +1065,7 @@ fn split_fused<R: Runtime, E: FloatElem>(
     let slot = |i: usize| out.get(i).unwrap_or(&out[0]).arg();
     let width = |i: usize| sizes.get(i).copied().unwrap_or(0);
     unsafe {
-        split_bands_kernel::launch_unchecked::<E, R>(
+        split_bands_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,

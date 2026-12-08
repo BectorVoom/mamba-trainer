@@ -8,7 +8,7 @@
 //! * a **non-overlapping patch embedding**, which is a reshape, a permute and a
 //!   matmul.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::{Var, cat};
 use crate::backend::{Device, FloatElem};

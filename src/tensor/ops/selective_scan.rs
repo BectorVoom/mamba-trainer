@@ -42,6 +42,7 @@
 //!
 //! Everything accumulates in `f32` whatever the storage type.
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d};
@@ -133,14 +134,14 @@ fn dims<R: Runtime, E: FloatElem>(
 
 /// The checkpoint segment length the kernels use for `state` columns on this
 /// device (forward and backward agree on it).
-pub fn segment_len<R: Runtime>(client: &ComputeClient<R>, state: usize) -> usize {
+pub fn segment_len(client: &Client, state: usize) -> usize {
     seg_len(client, state)
 }
 
 /// Backward segment length for `state` columns: the history fits [`HIST_REGS`]
 /// registers and the segment's `Bm`/`Cm` rows plus the reduction staging fit
 /// shared memory.
-fn seg_len<R: Runtime>(client: &ComputeClient<R>, state: usize) -> usize {
+fn seg_len(client: &Client, state: usize) -> usize {
     let o = SEG_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
     if o > 0 {
         return o;
@@ -240,21 +241,21 @@ fn input_ids<R: Runtime, E: FloatElem>(
 }
 
 #[cube]
-fn load_f<F: Float + CubeElement>(buf: &Array<F>, i: usize) -> f32 {
+fn load_f<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(buf: &[F], i: usize) -> f32 {
     f32::cast_from(buf[i])
 }
 
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn selective_scan_kernel<F: Float + CubeElement>(
-    x: &Array<F>,
-    dt: &Array<F>,
-    a: &Array<F>,
-    bm: &Array<F>,
-    cm: &Array<F>,
-    skip: &Array<F>,
-    y: &mut Array<F>,
-    ckpt: &mut Array<f32>,
+fn selective_scan_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    x: &[F],
+    dt: &[F],
+    a: &[F],
+    bm: &[F],
+    cm: &[F],
+    skip: &[F],
+    y: &mut [F],
+    ckpt: &mut [f32],
     seq: usize,
     dim: usize,
     lanes: usize,
@@ -311,13 +312,13 @@ fn selective_scan_kernel<F: Float + CubeElement>(
 /// `((b * chunks + c) * D + d)`.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn selective_chunk_local_kernel<F: Float + CubeElement>(
-    x: &Array<F>,
-    dt: &Array<F>,
-    a: &Array<F>,
-    bm: &Array<F>,
-    local: &mut Array<f32>,
-    decay: &mut Array<f32>,
+fn selective_chunk_local_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    x: &[F],
+    dt: &[F],
+    a: &[F],
+    bm: &[F],
+    local: &mut [f32],
+    decay: &mut [f32],
     seq: usize,
     dim: usize,
     chunks: usize,
@@ -367,9 +368,9 @@ fn selective_chunk_local_kernel<F: Float + CubeElement>(
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
 fn selective_chunk_carry_kernel(
-    local: &Array<f32>,
-    decay: &Array<f32>,
-    carry: &mut Array<f32>,
+    local: &[f32],
+    decay: &[f32],
+    carry: &mut [f32],
     dim: usize,
     chunks: usize,
     lanes: usize,
@@ -398,16 +399,16 @@ fn selective_chunk_carry_kernel(
 /// writing `y` and the backward checkpoints.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn selective_chunk_output_kernel<F: Float + CubeElement>(
-    x: &Array<F>,
-    dt: &Array<F>,
-    a: &Array<F>,
-    bm: &Array<F>,
-    cm: &Array<F>,
-    skip: &Array<F>,
-    carry: &Array<f32>,
-    y: &mut Array<F>,
-    ckpt: &mut Array<f32>,
+fn selective_chunk_output_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    x: &[F],
+    dt: &[F],
+    a: &[F],
+    bm: &[F],
+    cm: &[F],
+    skip: &[F],
+    carry: &[f32],
+    y: &mut [F],
+    ckpt: &mut [f32],
     seq: usize,
     dim: usize,
     chunks: usize,
@@ -469,21 +470,21 @@ fn selective_chunk_output_kernel<F: Float + CubeElement>(
 /// `tile * GROUP + l` (padding units past `D` run on channel 0 and contribute 0).
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn selective_scan_backward_kernel<F: Float + CubeElement>(
-    dy: &Array<F>,
-    x: &Array<F>,
-    dt: &Array<F>,
-    a: &Array<F>,
-    bm: &Array<F>,
-    cm: &Array<F>,
-    skip: &Array<F>,
-    ckpt: &Array<f32>,
-    dx: &mut Array<F>,
-    ddt: &mut Array<F>,
-    db_part: &mut Array<f32>,
-    dc_part: &mut Array<f32>,
-    da_part: &mut Array<f32>,
-    skip_part: &mut Array<f32>,
+fn selective_scan_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    dy: &[F],
+    x: &[F],
+    dt: &[F],
+    a: &[F],
+    bm: &[F],
+    cm: &[F],
+    skip: &[F],
+    ckpt: &[f32],
+    dx: &mut [F],
+    ddt: &mut [F],
+    db_part: &mut [f32],
+    dc_part: &mut [f32],
+    da_part: &mut [f32],
+    skip_part: &mut [f32],
     seq: usize,
     dim: usize,
     tiles: usize,
@@ -532,10 +533,10 @@ fn selective_scan_backward_kernel<F: Float + CubeElement>(
         let stride = comptime!(group + 1);
         let rows = comptime!(seg_len * 2 * n_state);
         let flush_rows = comptime!(flush * 2 * n_state);
-        let mut stage = SharedMemory::<f32>::new(comptime!(flush * 2 * n_state * (group + 1)));
+        let mut stage = Shared::<[f32]>::new_slice(comptime!(flush * 2 * n_state * (group + 1)));
         // The segment's `Bm` and `Cm` rows, loaded once per cube instead of once
         // per unit: `[seg_len][Bm (n_state) | Cm (n_state)]`.
-        let mut bc = SharedMemory::<f32>::new(comptime!(seg_len * 2 * n_state));
+        let mut bc = Shared::<[f32]>::new_slice(comptime!(seg_len * 2 * n_state));
 
         for kk in 0..segs {
             let k = segs - 1 - kk;
@@ -699,7 +700,7 @@ pub fn selective_scan_saving<R: Runtime, E: FloatElem>(
             let lanes = d.batch * d.dim;
             let (count, cube) = launch_1d(client, lanes, d.seq * d.state * 4);
             unsafe {
-                selective_scan_kernel::launch_unchecked::<E, R>(
+                selective_scan_kernel::launch_unchecked::<E>(
                     client,
                     count,
                     cube,
@@ -730,7 +731,7 @@ pub fn selective_scan_saving<R: Runtime, E: FloatElem>(
             let carry = Tensor::<R, f32>::empty(Shape::new(vec![summaries * d.state]), device);
             let (count, cube) = launch_1d(client, summaries, chunk * d.state * 3);
             unsafe {
-                selective_chunk_local_kernel::launch_unchecked::<E, R>(
+                selective_chunk_local_kernel::launch_unchecked::<E>(
                     client,
                     count,
                     cube,
@@ -751,7 +752,7 @@ pub fn selective_scan_saving<R: Runtime, E: FloatElem>(
             let lanes = d.batch * d.dim;
             let (count, cube) = launch_1d(client, lanes, chunks * d.state * 3);
             unsafe {
-                selective_chunk_carry_kernel::launch_unchecked::<R>(
+                selective_chunk_carry_kernel::launch_unchecked(
                     client,
                     count,
                     cube,
@@ -766,7 +767,7 @@ pub fn selective_scan_saving<R: Runtime, E: FloatElem>(
             }
             let (count, cube) = launch_1d(client, summaries, chunk * d.state * 4);
             unsafe {
-                selective_chunk_output_kernel::launch_unchecked::<E, R>(
+                selective_chunk_output_kernel::launch_unchecked::<E>(
                     client,
                     count,
                     cube,
@@ -899,7 +900,7 @@ pub fn selective_scan_backward<R: Runtime, E: FloatElem>(
     let count = CubeCount::Static(x_cubes as u32, cubes.div_ceil(x_cubes) as u32, 1);
     crate::backend::count_launch();
     unsafe {
-        selective_scan_backward_kernel::launch_unchecked::<E, R>(
+        selective_scan_backward_kernel::launch_unchecked::<E>(
             client,
             count,
             CubeDim::new_1d(GROUP as u32),

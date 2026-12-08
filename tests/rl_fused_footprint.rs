@@ -39,9 +39,9 @@ pub struct Recall;
 impl<F: Float + CubeElement> GameLogic<F> for Recall {
     fn reset(
         env: u32,
-        ints: &mut Array<u32>,
-        _floats: &mut Array<F>,
-        obs: &mut Array<F>,
+        ints: &mut [u32],
+        _floats: &mut [F],
+        obs: &mut [F],
         seed_lo: u32,
         seed_hi: u32,
         #[comptime] spec: GameSpec,
@@ -61,9 +61,9 @@ impl<F: Float + CubeElement> GameLogic<F> for Recall {
     fn transition(
         env: u32,
         action: u32,
-        ints: &mut Array<u32>,
-        _floats: &mut Array<F>,
-        obs: &mut Array<F>,
+        ints: &mut [u32],
+        _floats: &mut [F],
+        obs: &mut [F],
         seed_lo: u32,
         seed_hi: u32,
         #[comptime] spec: GameSpec,
@@ -99,8 +99,8 @@ impl<F: Float + CubeElement> GameLogic<F> for Recall {
     fn legal(
         _env: u32,
         action: u32,
-        _ints: &Array<u32>,
-        _floats: &Array<F>,
+        _ints: &[u32],
+        _floats: &[F],
         #[comptime] spec: GameSpec,
     ) -> bool {
         action < spec.action_dim as u32

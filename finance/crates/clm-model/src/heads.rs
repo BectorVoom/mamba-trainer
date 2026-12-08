@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use mamba3::autograd::Var;
 use mamba3::backend::{Device, FloatElem};
-use mamba3::cubecl::prelude::Runtime;
+use mamba3::backends::Runtime;
 use mamba3::error::Result;
 use mamba3::nn::{Linear, LinearConfig, Module, ModuleVisitor, Param};
 use mamba3::tensor::Tensor;

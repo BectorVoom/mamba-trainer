@@ -53,6 +53,7 @@
     clippy::manual_abs_diff
 )]
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d_spans};
@@ -70,7 +71,7 @@ use crate::tensor::ops::ms2_identity::{check_device_len, check_device_scalar};
 #[allow(unused_assignments)]
 #[cube]
 fn ms2_fe_heavy_mass(slot: u32) -> u32 {
-    let mut m: u32 = 12000000u32;
+    let mut m = 12000000u32;
     if slot == 1u32 {
         m = 14003074u32;
     }
@@ -103,7 +104,7 @@ fn ms2_fe_heavy_mass(slot: u32) -> u32 {
 #[allow(unused_assignments)]
 #[cube]
 fn ms2_fe_heavy_res(slot: u32) -> u32 {
-    let mut r: u32 = 0u32;
+    let mut r = 0u32;
     if slot == 1u32 {
         r = 5u32;
     }
@@ -187,13 +188,13 @@ fn ms2_fe_sat_sub(a: u32, b: u32) -> u32 {
 #[allow(clippy::too_many_arguments)]
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
-fn ms2_evidence_peaks_kernel<F: Float + CubeElement>(
-    kept: &Array<u32>,
-    kept_f: &Array<F>,
-    meta: &Array<u32>,
-    spec: &Array<u32>,
-    ev_peaks: &mut Array<u32>,
-    ev_w: &mut Array<F>,
+fn ms2_evidence_peaks_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    kept: &[u32],
+    kept_f: &[F],
+    meta: &[u32],
+    spec: &[u32],
+    ev_peaks: &mut [u32],
+    ev_w: &mut [F],
     n: u32,
     p_dim: u32,
     lanes: usize,
@@ -218,14 +219,14 @@ fn ms2_evidence_peaks_kernel<F: Float + CubeElement>(
         let u_unc = spec[spec_base as usize];
         let known = adduct_id == 1u32 || adduct_id == 2u32;
         let mut prev_int = F::new(0.0_f32);
-        let mut prev_pos: u32 = 0u32;
-        let mut s: u32 = 0u32;
+        let mut prev_pos = 0u32;
+        let mut s = 0u32;
         while s < p_dim {
-            let mut have: u32 = 0u32;
+            let mut have = 0u32;
             let mut best_int = F::new(0.0_f32);
-            let mut best_pos: u32 = 0u32;
-            let mut best_mz: u32 = 0u32;
-            let mut p: u32 = 0u32;
+            let mut best_pos = 0u32;
+            let mut best_mz = 0u32;
+            let mut p = 0u32;
             while p < n {
                 // Unconditional loads: every index below is in range.
                 let mz = kept[((b * n + p) * 3u32 + 1u32) as usize];
@@ -233,7 +234,7 @@ fn ms2_evidence_peaks_kernel<F: Float + CubeElement>(
                 // `t_ok` and `tol_p` by the same `u32` algorithm as
                 // `ion_assign_lane`; the target mass itself is only formed
                 // for the winning row below.
-                let mut t_ok: u32 = 0u32;
+                let mut t_ok = 0u32;
                 if adduct_id == 1u32 && mz <= 4294967295u32 - 549u32 {
                     t_ok = 1u32;
                 }
@@ -242,7 +243,7 @@ fn ms2_evidence_peaks_kernel<F: Float + CubeElement>(
                 }
                 let tol_p = ms2_fe_tolerance_u32(mz, ppm);
                 let half = ms2_fe_sat_add(tol_p, u_unc);
-                let mut base_ok: u32 = 0u32;
+                let mut base_ok = 0u32;
                 if p < count
                     && mz != 0u32
                     && known
@@ -257,7 +258,7 @@ fn ms2_evidence_peaks_kernel<F: Float + CubeElement>(
                 // empty best slot by default).
                 let zero = F::new(0.0_f32);
                 let float_ok = inten > zero || inten <= zero;
-                let mut after: u32 = 0u32;
+                let mut after = 0u32;
                 if s == 0u32 {
                     after = 1u32;
                 }
@@ -267,7 +268,7 @@ fn ms2_evidence_peaks_kernel<F: Float + CubeElement>(
                 if inten == prev_int && p > prev_pos {
                     after = 1u32;
                 }
-                let mut beats: u32 = 0u32;
+                let mut beats = 0u32;
                 if have == 0u32 {
                     beats = 1u32;
                 }
@@ -288,7 +289,7 @@ fn ms2_evidence_peaks_kernel<F: Float + CubeElement>(
             let row = (b * p_dim + s) * 4u32;
             if have == 1u32 {
                 // Same `t` / `tol_p` formation as above, for the winner.
-                let mut t: u32 = 0u32;
+                let mut t = 0u32;
                 if adduct_id == 1u32 {
                     t = best_mz + 549u32;
                 }
@@ -314,10 +315,10 @@ fn ms2_evidence_peaks_kernel<F: Float + CubeElement>(
         // slot order, then each slot's share. Loads are unconditional (the
         // position is clamped into range first); the valid flag selects.
         let mut sum = F::new(0.0_f32);
-        let mut s2: u32 = 0u32;
+        let mut s2 = 0u32;
         while s2 < p_dim {
             let wpos = ev_peaks[((b * p_dim + s2) * 4u32) as usize];
-            let mut safe: u32 = 0u32;
+            let mut safe = 0u32;
             if wpos < n {
                 safe = wpos;
             }
@@ -327,10 +328,10 @@ fn ms2_evidence_peaks_kernel<F: Float + CubeElement>(
             }
             s2 += 1u32;
         }
-        let mut s3: u32 = 0u32;
+        let mut s3 = 0u32;
         while s3 < p_dim {
             let rpos = ev_peaks[((b * p_dim + s3) * 4u32) as usize];
-            let mut rsafe: u32 = 0u32;
+            let mut rsafe = 0u32;
             if rpos < n {
                 rsafe = rpos;
             }
@@ -459,7 +460,7 @@ pub fn evidence_peaks<R: Runtime, E: FloatElem>(
     let client = kept.client();
     let (count, dim, span) = launch_1d_spans(client, batch, n.saturating_mul(p).max(1));
     unsafe {
-        ms2_evidence_peaks_kernel::launch_unchecked::<E, R>(
+        ms2_evidence_peaks_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -520,13 +521,13 @@ pub fn evidence_peaks<R: Runtime, E: FloatElem>(
 #[allow(clippy::too_many_arguments)]
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
-fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
-    cand: &Array<u32>,
-    ev_peaks: &Array<u32>,
-    ev_w: &Array<F>,
-    meta: &Array<u32>,
-    spec: &Array<u32>,
-    cand_ev: &mut Array<F>,
+fn ms2_formula_evidence_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    cand: &[u32],
+    ev_peaks: &[u32],
+    ev_w: &[F],
+    meta: &[u32],
+    spec: &[u32],
+    cand_ev: &mut [F],
     m_dim: u32,
     p_dim: u32,
     work_max: u32,
@@ -557,8 +558,8 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
         cand_ev[(ob + 3u32) as usize] = F::new(0.0_f32);
         let flag = cand[(cand_base + 11u32) as usize];
         if flag != 0u32 {
-            let mut n_ev: u32 = 0u32;
-            let mut sv: u32 = 0u32;
+            let mut n_ev = 0u32;
+            let mut sv = 0u32;
             while sv < p_dim {
                 if ev_peaks[((b * p_dim + sv) * 4u32 + 3u32) as usize] == 1u32 {
                     n_ev += 1u32;
@@ -591,9 +592,9 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
             // if-chain): each multiply runs only when `partial <= work_max
             // / r` proves it fits and stays within budget. `visits = min(J,
             // W)`; `complete = (J <= W)`.
-            let mut partial: u32 = 1u32;
-            let mut cut: u32 = 0u32;
-            let mut gi: u32 = 0u32;
+            let mut partial = 1u32;
+            let mut cut = 0u32;
+            let mut gi = 0u32;
             while gi < 8u32 {
                 let mut r = r1;
                 if gi == 1u32 {
@@ -642,7 +643,7 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
             let u_unc = spec[(b * 2u32) as usize];
             // `E_ion` upper bound over the candidate residuals (+3 H +
             // electron), as in `ion_assign_lane`.
-            let mut nda: u32 = 0u32;
+            let mut nda = 0u32;
             nda += c0 * ms2_fe_heavy_res(0u32);
             nda += c2 * ms2_fe_heavy_res(1u32);
             nda += c3 * ms2_fe_heavy_res(2u32);
@@ -654,12 +655,12 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
             nda += c9 * ms2_fe_heavy_res(8u32);
             nda += c1 * 33u32;
             nda += 3u32 * 33u32 + 421u32;
-            let mut e_add: u32 = 0u32;
+            let mut e_add = 0u32;
             if nda % 1000u32 != 0u32 {
                 e_add = 1u32;
             }
             let e_ion = nda / 1000u32 + e_add;
-            let mut h_pos: u32 = 0u32;
+            let mut h_pos = 0u32;
             if adduct_id == 1u32 {
                 h_pos = 1u32;
             }
@@ -671,10 +672,10 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
             if h_hi_abs > h_cap_max {
                 h_hi_abs = h_cap_max;
             }
-            let mut mask: u32 = 0u32;
-            let mut explained: u32 = 0u32;
-            let mut j: u32 = 0u32;
-            let mut live: u32 = 1u32;
+            let mut mask = 0u32;
+            let mut explained = 0u32;
+            let mut j = 0u32;
+            let mut live = 1u32;
             if n_ev == 0u32 {
                 live = 0u32;
             }
@@ -702,11 +703,11 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
                 // Non-carbon heavy mass (division-guarded) and residual sum
                 // (saturating): the twin's mass block with the digit, mass
                 // and residual selected by slot through if-chains.
-                let mut mprime: u32 = 0u32;
-                let mut mass_ok: u32 = 1u32;
-                let mut resprime: u32 = 0u32;
-                let mut zero_u: u32 = 1u32;
-                let mut di: u32 = 0u32;
+                let mut mprime = 0u32;
+                let mut mass_ok = 1u32;
+                let mut resprime = 0u32;
+                let mut zero_u = 1u32;
+                let mut di = 0u32;
                 while di < 8u32 {
                     let mut d = d1;
                     if di == 1u32 {
@@ -733,7 +734,7 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
                     let me = ms2_fe_heavy_mass(di + 1u32);
                     let re = ms2_fe_heavy_res(di + 1u32);
                     let room = 4294967295u32 - mprime;
-                    let mut fits: u32 = 0u32;
+                    let mut fits = 0u32;
                     if d <= room / me {
                         fits = 1u32;
                     }
@@ -747,7 +748,7 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
                         mprime += d * me;
                     }
                     let rroom = 4294967295u32 - resprime;
-                    let mut rfits: u32 = 0u32;
+                    let mut rfits = 0u32;
                     if d <= rroom / re {
                         rfits = 1u32;
                     }
@@ -764,7 +765,7 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
                 // Evidence peaks with unconditional loads: indices always in
                 // range; the valid flag, the scope gate and the explained
                 // bit select.
-                let mut s: u32 = 0u32;
+                let mut s = 0u32;
                 while s < p_dim {
                     let t_s = ev_peaks[((b * p_dim + s) * 4u32 + 1u32) as usize];
                     let tol_s = ev_peaks[((b * p_dim + s) * 4u32 + 2u32) as usize];
@@ -788,8 +789,8 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
                         // proved in the twin's doc); otherwise the plain
                         // `0 ..= h_hi_abs` range runs. Every tried `h` below
                         // goes through the same exact per-`h` test.
-                        let mut s_max: u32 = 0u32;
-                        let mut range_ok: u32 = 0u32;
+                        let mut s_max = 0u32;
+                        let mut range_ok = 0u32;
                         if h_hi_abs <= 4294967295u32 / 7825u32 {
                             let p1 = h_hi_abs * 7825u32;
                             if tol_s <= (4294967295u32 - p1) / 2u32 {
@@ -802,7 +803,7 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
                         // ~514`, so `s_max + 1` cannot wrap; `per_s >= 2`,
                         // so the division is safe; the product is below
                         // 2^30 for valid inputs).
-                        let mut use_wrapped: u32 = 0u32;
+                        let mut use_wrapped = 0u32;
                         if range_ok == 1u32 {
                             let two_tol_w = tol_s * 2u32;
                             let per_s = two_tol_w / 7825u32 + 2u32;
@@ -817,7 +818,7 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
                             }
                         }
                         if use_wrapped == 1u32 {
-                            let mut empty: u32 = 0u32;
+                            let mut empty = 0u32;
                             if mprime > t_s && mprime - t_s > tol_s {
                                 empty = 1u32;
                             }
@@ -838,13 +839,13 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
                                 }
                                 // `2 * tol_s` fits: guarded above.
                                 let two_tol = tol_s * 2u32;
-                                let mut sw: u32 = 0u32;
+                                let mut sw = 0u32;
                                 while sw <= s_max {
                                     // `base = Rm + 1,000,000 sw` with its
                                     // guards (`sw <= s_max <= ~514`, so both
                                     // fit for valid inputs; the dead else
                                     // never engages there).
-                                    let mut prod: u32 = 0u32;
+                                    let mut prod = 0u32;
                                     if sw <= 4294967295u32 / 1000000u32 {
                                         prod = 1000000u32 * sw;
                                     }
@@ -852,7 +853,7 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
                                     if prod <= 4294967295u32 - rm {
                                         base = rm + prod;
                                     }
-                                    let mut lo_need: u32 = 0u32;
+                                    let mut lo_need = 0u32;
                                     if base > two_tol {
                                         lo_need = base - two_tol;
                                     }
@@ -875,7 +876,7 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
                                         while h <= h_hi {
                             // `base = mprime + m_H * h` only under the guard
                             // that proves it fits `u32`.
-                            let mut fits_h: u32 = 0u32;
+                            let mut fits_h = 0u32;
                             if h <= (4294967295u32 - mprime) / 1007825u32 {
                                 fits_h = 1u32;
                             }
@@ -884,7 +885,7 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
                                 // `resprime + 33 h + 421` with overflow
                                 // saturation (a saturated residual fails the
                                 // `bound <= tol` test below).
-                                let mut rok: u32 = 1u32;
+                                let mut rok = 1u32;
                                 let mut rh = resprime;
                                 if h > (4294967295u32 - rh) / 33u32 {
                                     rok = 0u32;
@@ -897,7 +898,7 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
                                 if rok == 1u32 {
                                     rh += 421u32;
                                 }
-                                let mut arith_add: u32 = 0u32;
+                                let mut arith_add = 0u32;
                                 if rh % 1000u32 != 0u32 {
                                     arith_add = 1u32;
                                 }
@@ -941,15 +942,15 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
                             // Plain `0 ..= h_hi_abs` range with the same
                             // exact per-`h` test as above. `h_hi_abs <=
                             // 65535`, so `h += 1` cannot wrap.
-                            let mut h: u32 = 0u32;
+                            let mut h = 0u32;
                             while h <= h_hi_abs {
-                                let mut fits_h: u32 = 0u32;
+                                let mut fits_h = 0u32;
                                 if h <= (4294967295u32 - mprime) / 1007825u32 {
                                     fits_h = 1u32;
                                 }
                                 if fits_h == 1u32 {
                                     let base = mprime + h * 1007825u32;
-                                    let mut rok: u32 = 1u32;
+                                    let mut rok = 1u32;
                                     let mut rh = resprime;
                                     if h > (4294967295u32 - rh) / 33u32 {
                                         rok = 0u32;
@@ -962,7 +963,7 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
                                     if rok == 1u32 {
                                         rh += 421u32;
                                     }
-                                    let mut arith_add: u32 = 0u32;
+                                    let mut arith_add = 0u32;
                                     if rh % 1000u32 != 0u32 {
                                         arith_add = 1u32;
                                     }
@@ -1001,7 +1002,7 @@ fn ms2_formula_evidence_kernel<F: Float + CubeElement>(
             // Weight sum over set bits in ascending slot order: each weight
             // is loaded unconditionally, then added under the bit test.
             let mut wsum = F::new(0.0_f32);
-            let mut sw: u32 = 0u32;
+            let mut sw = 0u32;
             while sw < p_dim {
                 let bit = 1u32 << sw;
                 let wv = ev_w[(b * p_dim + sw) as usize];
@@ -1189,7 +1190,7 @@ pub fn formula_evidence<R: Runtime, E: FloatElem>(
         let chunk = (lanes - first).min(per);
         let (count, dim, span) = launch_1d_spans(client, chunk, 1024);
         unsafe {
-            ms2_formula_evidence_kernel::launch_unchecked::<E, R>(
+            ms2_formula_evidence_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
@@ -1234,12 +1235,12 @@ pub fn formula_evidence<R: Runtime, E: FloatElem>(
 #[allow(clippy::too_many_arguments)]
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
-fn ms2_formula_features_kernel<F: Float + CubeElement>(
-    cand: &Array<u32>,
-    cand_ev: &Array<F>,
-    meta: &Array<u32>,
-    log_table: &Array<F>,
-    out: &mut Array<F>,
+fn ms2_formula_features_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    cand: &[u32],
+    cand_ev: &[F],
+    meta: &[u32],
+    log_table: &[F],
+    out: &mut [F],
     m_dim: u32,
     lanes: usize,
     span: usize,
@@ -1257,19 +1258,19 @@ fn ms2_formula_features_kernel<F: Float + CubeElement>(
         let eb = (b * m_dim + m) * 4u32;
         let ob = (b * m_dim + m) * 16u32;
         let flag = cand[(cb + 11u32) as usize];
-        let mut pad: u32 = 0u32;
+        let mut pad = 0u32;
         if flag == 0u32 {
             pad = 1u32;
         }
         // Words 0..10: `log_table[count]`, as `count_features` writes them.
-        let mut e: u32 = 0u32;
+        let mut e = 0u32;
         while e < 10u32 {
             let count = cand[(cb + e) as usize];
-            let mut ok: u32 = 0u32;
+            let mut ok = 0u32;
             if count < 1024u32 {
                 ok = 1u32;
             }
-            let mut safe: usize = 0usize;
+            let mut safe = 0usize;
             if ok == 1u32 {
                 safe = count as usize;
             }
@@ -1290,8 +1291,8 @@ fn ms2_formula_features_kernel<F: Float + CubeElement>(
         let unc = meta[(b * 8u32 + 2u32) as usize];
         let adduct_id = meta[(b * 8u32 + 3u32) as usize];
         let ppm_pre = meta[(b * 8u32 + 5u32) as usize];
-        let mut m_p: u32 = 0u32;
-        let mut parent_ok: u32 = 0u32;
+        let mut m_p = 0u32;
+        let mut parent_ok = 0u32;
         if adduct_id == 1u32 && prec >= 1007276u32 {
             m_p = prec - 1007276u32;
             parent_ok = 1u32;
@@ -1309,7 +1310,7 @@ fn ms2_formula_features_kernel<F: Float + CubeElement>(
             w = 1u32;
         }
         let m_c = cand[(cb + 10u32) as usize];
-        let mut d: u32 = 0u32;
+        let mut d = 0u32;
         if m_c >= m_p {
             d = m_c - m_p;
         } else {
@@ -1348,7 +1349,7 @@ fn ms2_formula_features_kernel<F: Float + CubeElement>(
         let expl_u = u32::cast_from(expl);
         // Clamp the index, load unconditionally, then select (no
         // global-buffer load behind a branch).
-        let mut expl_safe: usize = 0usize;
+        let mut expl_safe = 0usize;
         if expl_u < 1024u32 {
             expl_safe = expl_u as usize;
         }
@@ -1459,7 +1460,7 @@ pub fn formula_features<R: Runtime, E: FloatElem>(
     let client = cand.client();
     let (count, dim, span) = launch_1d_spans(client, lanes, 16);
     unsafe {
-        ms2_formula_features_kernel::launch_unchecked::<E, R>(
+        ms2_formula_features_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,

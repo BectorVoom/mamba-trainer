@@ -10,7 +10,7 @@
 //! the cross-entropy to the gold window slot, computed on the device with no
 //! read.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::{Device, FloatElem};

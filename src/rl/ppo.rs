@@ -35,7 +35,7 @@
 
 use std::cell::Cell;
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::{Device, FloatElem};
@@ -728,7 +728,7 @@ pub fn reference_log_probs_from<R: Runtime, E: FloatElem>(
 /// ```no_run
 /// # use mamba3::prelude::*;
 /// # use mamba3::rl::{PpoBatch, reference_log_probs};
-/// # fn go<R: cubecl::prelude::Runtime>(
+/// # fn go<R: cubecl_runtime::runtime::Runtime>(
 /// #     clone: &mamba3::rl::Mamba3Policy<R, f32>, batch: PpoBatch<R, f32>,
 /// # ) -> Result<()> {
 /// let scores = reference_log_probs(clone, &batch)?;

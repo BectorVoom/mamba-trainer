@@ -2660,26 +2660,26 @@ fn chem_words() -> [u32; 14] {
 /// return, no value-form `if`): every subtraction sits behind the comparison
 /// that makes it exact, exactly like the saturation tests of the twin below.
 pub fn decide_u32(observed: u32, computed: u32, error: u32, tolerance: u32) -> u32 {
-    let mut r: u32 = 0u32;
+    let mut r = 0u32;
     if observed >= computed {
         r = observed - computed;
     }
     if computed > observed {
         r = computed - observed;
     }
-    let mut accept: u32 = 0u32;
+    let mut accept = 0u32;
     if r <= tolerance {
         if error <= tolerance - r {
             accept = 1u32;
         }
     }
-    let mut reject: u32 = 0u32;
+    let mut reject = 0u32;
     if r > tolerance {
         if r - tolerance > error {
             reject = 1u32;
         }
     }
-    let mut flag: u32 = 2u32;
+    let mut flag = 2u32;
     if accept != 0u32 {
         flag = 1u32;
     }
@@ -2709,7 +2709,7 @@ pub fn sat_add_counter(a: u32, b: u32, max_u32: u32) -> u32 {
 /// saturation, `0` otherwise, in statement form like the counter step.
 pub fn sat_add_saturates(a: u32, b: u32, max_u32: u32) -> u32 {
     let lim = max_u32 - 1u32;
-    let mut sat: u32 = 0u32;
+    let mut sat = 0u32;
     if b > lim {
         sat = 1u32;
     }
@@ -2727,7 +2727,7 @@ pub fn sat_add_saturates(a: u32, b: u32, max_u32: u32) -> u32 {
 /// too and the bodies stay identical. The `usize` cast happens only at the
 /// point of indexing.
 fn k_read(words: &[u32], index: u32, len: u32) -> u32 {
-    let mut v: u32 = 0u32;
+    let mut v = 0u32;
     if index < len {
         v = words[index as usize];
     }
@@ -2748,7 +2748,7 @@ fn k_write(words: &mut [u32], index: u32, value: u32, len: u32) {
 /// both the product and the sum below `max_u32`. Statement form, no
 /// `checked_*`.
 fn k_span_ok(base: u32, count: u32, stride: u32, max_u32: u32) -> u32 {
-    let mut ok: u32 = 0u32;
+    let mut ok = 0u32;
     if stride == 0u32 {
         ok = 1u32;
     }
@@ -2764,7 +2764,7 @@ fn k_span_ok(base: u32, count: u32, stride: u32, max_u32: u32) -> u32 {
 /// address half of the old `k_span`). The caller checks [`k_span_ok`] first;
 /// the address is only used when it is set.
 fn k_span_at(base: u32, count: u32, stride: u32, max_u32: u32) -> u32 {
-    let mut addr: u32 = 0u32;
+    let mut addr = 0u32;
     if stride == 0u32 {
         addr = base;
     }
@@ -2796,7 +2796,7 @@ fn k_at(base: u32, index: u32, stride: u32, max_u32: u32) -> u32 {
 /// of the old `k_allow`): `1` exactly when the window end covers the base
 /// with a non-zero element mass, i.e. `mass != 0` and `base <= hi`.
 fn k_allow_ok(hi: u32, base: u32, mass: u32) -> u32 {
-    let mut ok: u32 = 0u32;
+    let mut ok = 0u32;
     if mass != 0u32 {
         if base <= hi {
             ok = 1u32;
@@ -2810,7 +2810,7 @@ fn k_allow_ok(hi: u32, base: u32, mass: u32) -> u32 {
 /// A count is used only while `count <= k_allow_n(...)`; the product
 /// `count * mass` is then below `hi - base`, so forming it cannot wrap.
 fn k_allow_n(hi: u32, base: u32, mass: u32) -> u32 {
-    let mut n: u32 = 0u32;
+    let mut n = 0u32;
     if mass != 0u32 {
         if base <= hi {
             n = (hi - base) / mass;
@@ -2824,7 +2824,7 @@ fn k_allow_n(hi: u32, base: u32, mass: u32) -> u32 {
 /// so it is over). Each addition sits behind the comparison that keeps it
 /// below `max`; statement form, no `checked_*`.
 fn k_over_total(rare_sum: u32, c: u32, n: u32, o: u32, max: u32) -> u32 {
-    let mut over: u32 = 1u32;
+    let mut over = 1u32;
     if rare_sum <= max {
         if c <= max - rare_sum {
             let t1 = rare_sum + c;
@@ -2843,7 +2843,7 @@ fn k_over_total(rare_sum: u32, c: u32, n: u32, o: u32, max: u32) -> u32 {
 /// representable, as a `1`/`0` flag (the boolean half of the old `k_total`).
 /// `max_u32` is the arithmetic bound the additions are guarded against.
 fn k_total_ok(rare_sum: u32, c: u32, n: u32, o: u32, max_u32: u32) -> u32 {
-    let mut ok: u32 = 0u32;
+    let mut ok = 0u32;
     if c <= max_u32 - rare_sum {
         let t1 = rare_sum + c;
         if n <= max_u32 - t1 {
@@ -2860,7 +2860,7 @@ fn k_total_ok(rare_sum: u32, c: u32, n: u32, o: u32, max_u32: u32) -> u32 {
 /// half of the old `k_total`), or 0 unless [`k_total_ok`] is set. Only read
 /// when the flag is set.
 fn k_total_v(rare_sum: u32, c: u32, n: u32, o: u32, max_u32: u32) -> u32 {
-    let mut v: u32 = 0u32;
+    let mut v = 0u32;
     if c <= max_u32 - rare_sum {
         let t1 = rare_sum + c;
         if n <= max_u32 - t1 {
@@ -2896,8 +2896,8 @@ fn k_exact_ok(
     ii: u32,
     max_u32: u32,
 ) -> u32 {
-    let mut pos: u32 = 2u32;
-    let mut ok: u32 = 1u32;
+    let mut pos = 2u32;
+    let mut ok = 1u32;
     if c > (max_u32 - pos) / 2u32 {
         ok = 0u32;
     }
@@ -2971,8 +2971,8 @@ fn k_exact_pos(
     ii: u32,
     max_u32: u32,
 ) -> u32 {
-    let mut pos: u32 = 2u32;
-    let mut ok: u32 = 1u32;
+    let mut pos = 2u32;
+    let mut ok = 1u32;
     if c > (max_u32 - pos) / 2u32 {
         ok = 0u32;
     }
@@ -3028,7 +3028,7 @@ fn k_exact_pos(
     if pos % 2u32 != neg % 2u32 {
         ok = 0u32;
     }
-    let mut out: u32 = 0u32;
+    let mut out = 0u32;
     if ok != 0u32 {
         out = pos;
     }
@@ -3050,8 +3050,8 @@ fn k_exact_neg(
     ii: u32,
     max_u32: u32,
 ) -> u32 {
-    let mut pos: u32 = 2u32;
-    let mut ok: u32 = 1u32;
+    let mut pos = 2u32;
+    let mut ok = 1u32;
     if c > (max_u32 - pos) / 2u32 {
         ok = 0u32;
     }
@@ -3107,7 +3107,7 @@ fn k_exact_neg(
     if pos % 2u32 != neg % 2u32 {
         ok = 0u32;
     }
-    let mut out: u32 = 0u32;
+    let mut out = 0u32;
     if ok != 0u32 {
         out = neg;
     }
@@ -3151,8 +3151,8 @@ fn k_verdict(
     res_ii: u32,
     max_u32: u32,
 ) -> u32 {
-    let mut nda: u32 = 0u32;
-    let mut have: u32 = 1u32;
+    let mut nda = 0u32;
+    let mut have = 1u32;
     if res_c != 0u32 {
         if c > (max_u32 - nda) / res_c {
             have = 0u32;
@@ -3235,7 +3235,7 @@ fn k_verdict(
     }
     // `nda / 1000 <= u32::MAX / 1000`, so the `+ 1` cannot wrap; the query
     // bound adds saturating.
-    let mut flag: u32 = 0u32;
+    let mut flag = 0u32;
     if have != 0u32 {
         let mut error: u32 = nda / 1000u32;
         if nda % 1000u32 != 0u32 {
@@ -3287,7 +3287,7 @@ fn k_buckets(
     max_u32: u32,
 ) -> u32 {
     let total_ok = k_total_ok(rare_sum, c, n, o, max_u32);
-    let mut ok: u32 = 0u32;
+    let mut ok = 0u32;
     if total_ok != 0u32 {
         if cb_width != 0u32 {
             if hb_width != 0u32 {
@@ -3296,11 +3296,11 @@ fn k_buckets(
         }
     }
     let total_v = k_total_v(rare_sum, c, n, o, max_u32);
-    let mut cb: u32 = 0u32;
+    let mut cb = 0u32;
     if cb_width != 0u32 {
         cb = c / cb_width;
     }
-    let mut hb: u32 = 0u32;
+    let mut hb = 0u32;
     if hb_width != 0u32 {
         hb = total_v / hb_width;
     }
@@ -3327,8 +3327,8 @@ fn k_buckets(
     // chain): reusing the same few variables keeps the backend's value
     // table small, where the unrolled form broke its GVN pass.
     let mut caps_ok: u32 = ok;
-    let mut q: u32 = 0u32;
-    let mut q_more: u32 = 1u32;
+    let mut q = 0u32;
+    let mut q_more = 1u32;
     while q_more != 0u32 {
         let mut have_q: u32 = c;
         if q == 1u32 {
@@ -3400,8 +3400,8 @@ fn k_ratios(
     bounds_len: u32,
     max_u32: u32,
 ) -> u32 {
-    let mut hal: u32 = 0u32;
-    let mut ok: u32 = 1u32;
+    let mut hal = 0u32;
+    let mut ok = 1u32;
     if f > max_u32 - cl {
         ok = 0u32;
     }
@@ -3422,8 +3422,8 @@ fn k_ratios(
     }
     let hal_v = hal;
     let zc = k_read(bounds, PACK_ZERO_CARBON, bounds_len);
-    let mut k: u32 = 0u32;
-    let mut k_more: u32 = 1u32;
+    let mut k = 0u32;
+    let mut k_more = 1u32;
     while k_more != 0u32 {
         let mut num: u32 = h;
         if k == 1u32 {
@@ -3441,7 +3441,7 @@ fn k_ratios(
         if k == 5u32 {
             num = p;
         }
-        let mut stage_ok: u32 = 0u32;
+        let mut stage_ok = 0u32;
         if c == 0u32 {
             if zc == 1u32 {
                 stage_ok = 1u32;
@@ -3452,8 +3452,8 @@ fn k_ratios(
             let lo_den = k_read(bounds, PACK_RATIO_LO_DEN + k, bounds_len);
             let hi_num = k_read(bounds, PACK_RATIO_HI_NUM + k, bounds_len);
             let hi_den = k_read(bounds, PACK_RATIO_HI_DEN + k, bounds_len);
-            let mut prod_ok: u32 = 1u32;
-            let mut a: u32 = 0u32;
+            let mut prod_ok = 1u32;
+            let mut a = 0u32;
             if lo_den != 0u32 {
                 if num <= max_u32 / lo_den {
                     a = num * lo_den;
@@ -3465,7 +3465,7 @@ fn k_ratios(
             if lo_den == 0u32 {
                 prod_ok = 0u32;
             }
-            let mut b: u32 = 0u32;
+            let mut b = 0u32;
             if lo_num != 0u32 {
                 if c <= max_u32 / lo_num {
                     b = lo_num * c;
@@ -3474,7 +3474,7 @@ fn k_ratios(
                     prod_ok = 0u32;
                 }
             }
-            let mut cc: u32 = 0u32;
+            let mut cc = 0u32;
             if hi_den != 0u32 {
                 if num <= max_u32 / hi_den {
                     cc = num * hi_den;
@@ -3486,7 +3486,7 @@ fn k_ratios(
             if hi_den == 0u32 {
                 prod_ok = 0u32;
             }
-            let mut d: u32 = 0u32;
+            let mut d = 0u32;
             if hi_num != 0u32 {
                 if c <= max_u32 / hi_num {
                     d = hi_num * c;
@@ -3495,7 +3495,7 @@ fn k_ratios(
                     prod_ok = 0u32;
                 }
             }
-            let mut cmp_ok: u32 = 0u32;
+            let mut cmp_ok = 0u32;
             if prod_ok != 0u32 {
                 if a >= b {
                     if cc <= d {
@@ -3547,14 +3547,14 @@ fn k_dbe(
     dbe_base: u32,
     max_u32: u32,
 ) -> u32 {
-    let mut ok: u32 = 0u32;
+    let mut ok = 0u32;
     if k_total_ok(rare_sum, c, n, o, max_u32) != 0u32 {
         if hb_width != 0u32 {
             ok = 1u32;
         }
     }
     let total_v = k_total_v(rare_sum, c, n, o, max_u32);
-    let mut hb: u32 = 0u32;
+    let mut hb = 0u32;
     if hb_width != 0u32 {
         hb = total_v / hb_width;
     }
@@ -3571,7 +3571,7 @@ fn k_dbe(
     }
     let slo = k_read(bounds, lo_addr, bounds_len);
     let shi = k_read(bounds, hi_addr, bounds_len);
-    let mut range_ok: u32 = 0u32;
+    let mut range_ok = 0u32;
     if pos <= max_u32 - PACK_DBE_BIAS {
         let lhs = pos + PACK_DBE_BIAS;
         if neg <= max_u32 - slo {
@@ -3718,7 +3718,7 @@ pub fn kernel_lane(
     let ii = k_read(rare, rbase + 5u32, rare_len);
     let rare_mass = k_read(rare, rbase + 6u32, rare_len);
     let rare_sum = k_read(rare, rbase + 7u32, rare_len);
-    let mut distinct: u32 = 0u32;
+    let mut distinct = 0u32;
     if f > 0u32 {
         distinct += 1u32;
     }
@@ -3746,7 +3746,7 @@ pub fn kernel_lane(
     let caps_h = k_span_at(seen_c, n_carbon, 1u32, max_u32);
     let seen_h = k_span_at(caps_h, n_heavy, 9u32, max_u32);
     let dbe_base = k_span_at(seen_h, n_heavy, 1u32, max_u32);
-    let mut lane_ok: u32 = 0u32;
+    let mut lane_ok = 0u32;
     if cb_width != 0u32 {
         if hb_width != 0u32 {
             if k_span_ok(caps_c, n_carbon, 9u32, max_u32) != 0u32 {
@@ -3792,12 +3792,12 @@ pub fn kernel_lane(
     let heavy_max = k_read(bounds, PACK_HEAVY_MAX, bounds_len);
     let mut visited: u32 = 0;
     let mut joined: u32 = 0;
-    let mut exhausted: u32 = 0u32;
-    let mut stop: u32 = 0u32;
+    let mut exhausted = 0u32;
+    let mut stop = 0u32;
     if lane_ok != 0u32 {
         let mut c: u32 = 0;
-        let mut c_done: u32 = 0u32;
-        let mut c_more: u32 = 1u32;
+        let mut c_done = 0u32;
+        let mut c_more = 1u32;
         while c_more != 0u32 {
             // Guard FIRST: `c` is admitted only while `c * m_c <= hi -
             // rare_mass` (past it the level ends: larger `c` only adds mass
@@ -3805,7 +3805,7 @@ pub fn kernel_lane(
             // branch.
             let c_allow_ok = k_allow_ok(hi, rare_mass, m_c);
             let c_allow = k_allow_n(hi, rare_mass, m_c);
-            let mut c_over: u32 = 0u32;
+            let mut c_over = 0u32;
             if c_allow_ok == 0u32 {
                 c_over = 1u32;
             }
@@ -3815,7 +3815,7 @@ pub fn kernel_lane(
             if k_over_total(rare_sum, c, 0u32, 0u32, heavy_max) != 0u32 {
                 c_over = 1u32;
             }
-            let mut c_live: u32 = 0u32;
+            let mut c_live = 0u32;
             if c_allow_ok != 0u32 {
                 if c_over == 0u32 {
                     c_live = 1u32;
@@ -3830,8 +3830,8 @@ pub fn kernel_lane(
             if c_done != 0u32 {
                 c_live = 0u32;
             }
-            let mut c_prod: u32 = 0u32;
-            let mut c_prod_ok: u32 = 0u32;
+            let mut c_prod = 0u32;
+            let mut c_prod_ok = 0u32;
             if c_live != 0u32 {
                 if m_c != 0u32 {
                     if c <= max_u32 / m_c {
@@ -3846,7 +3846,7 @@ pub fn kernel_lane(
                     m_after_c = rare_mass + c_prod;
                 }
             }
-            let mut c_go: u32 = 0u32;
+            let mut c_go = 0u32;
             if c_live != 0u32 {
                 if c_prod_ok != 0u32 {
                     if m_after_c <= hi {
@@ -3856,14 +3856,14 @@ pub fn kernel_lane(
             }
             if c_go != 0u32 {
                 let mut n: u32 = 0;
-                let mut n_done: u32 = 0u32;
-                let mut n_more: u32 = 1u32;
+                let mut n_done = 0u32;
+                let mut n_more = 1u32;
                 while n_more != 0u32 {
                     // Same guard shape for `n`: compared first, multiplied
                     // only when admitted.
                     let n_allow_ok = k_allow_ok(hi, m_after_c, m_n);
                     let n_allow = k_allow_n(hi, m_after_c, m_n);
-                    let mut n_over: u32 = 0u32;
+                    let mut n_over = 0u32;
                     if n_allow_ok == 0u32 {
                         n_over = 1u32;
                     }
@@ -3873,7 +3873,7 @@ pub fn kernel_lane(
                     if k_over_total(rare_sum, c, n, 0u32, heavy_max) != 0u32 {
                         n_over = 1u32;
                     }
-                    let mut n_live: u32 = 0u32;
+                    let mut n_live = 0u32;
                     if c_go != 0u32 {
                         if n_allow_ok != 0u32 {
                             if n_over == 0u32 {
@@ -3890,8 +3890,8 @@ pub fn kernel_lane(
                     if n_done != 0u32 {
                         n_live = 0u32;
                     }
-                    let mut n_prod: u32 = 0u32;
-                    let mut n_prod_ok: u32 = 0u32;
+                    let mut n_prod = 0u32;
+                    let mut n_prod_ok = 0u32;
                     if n_live != 0u32 {
                         if m_n != 0u32 {
                             if n <= max_u32 / m_n {
@@ -3906,7 +3906,7 @@ pub fn kernel_lane(
                             m_after_n = m_after_c + n_prod;
                         }
                     }
-                    let mut n_go: u32 = 0u32;
+                    let mut n_go = 0u32;
                     if n_live != 0u32 {
                         if n_prod_ok != 0u32 {
                             if m_after_n <= hi {
@@ -3916,13 +3916,13 @@ pub fn kernel_lane(
                     }
                     if n_go != 0u32 {
                         let mut o: u32 = 0;
-                        let mut o_done: u32 = 0u32;
-                        let mut o_more: u32 = 1u32;
+                        let mut o_done = 0u32;
+                        let mut o_more = 1u32;
                         while o_more != 0u32 {
                             // Same guard shape for `o`.
                             let o_allow_ok = k_allow_ok(hi, m_after_n, m_o);
                             let o_allow = k_allow_n(hi, m_after_n, m_o);
-                            let mut o_over: u32 = 0u32;
+                            let mut o_over = 0u32;
                             if o_allow_ok == 0u32 {
                                 o_over = 1u32;
                             }
@@ -3932,7 +3932,7 @@ pub fn kernel_lane(
                             if k_over_total(rare_sum, c, n, o, heavy_max) != 0u32 {
                                 o_over = 1u32;
                             }
-                            let mut o_live: u32 = 0u32;
+                            let mut o_live = 0u32;
                             if c_go != 0u32 {
                                 if n_go != 0u32 {
                                     if o_allow_ok != 0u32 {
@@ -3951,8 +3951,8 @@ pub fn kernel_lane(
                             if o_done != 0u32 {
                                 o_live = 0u32;
                             }
-                            let mut o_prod: u32 = 0u32;
-                            let mut o_prod_ok: u32 = 0u32;
+                            let mut o_prod = 0u32;
+                            let mut o_prod_ok = 0u32;
                             if o_live != 0u32 {
                                 if m_o != 0u32 {
                                     if o <= max_u32 / m_o {
@@ -3967,7 +3967,7 @@ pub fn kernel_lane(
                                     m = m_after_n + o_prod;
                                 }
                             }
-                            let mut o_go: u32 = 0u32;
+                            let mut o_go = 0u32;
                             if o_live != 0u32 {
                                 if o_prod_ok != 0u32 {
                                     if m <= hi {
@@ -3985,11 +3985,11 @@ pub fn kernel_lane(
                             if h_allow < h_max {
                                 h_hi = h_allow;
                             }
-                            let mut over: u32 = 0u32;
+                            let mut over = 0u32;
                             if lo > m {
                                 over = lo - m;
                             }
-                            let mut h_need: u32 = 0u32;
+                            let mut h_need = 0u32;
                             if m_h != 0u32 {
                                 h_need = over / m_h;
                                 if over % m_h != 0u32 {
@@ -4000,7 +4000,7 @@ pub fn kernel_lane(
                             if h_min > h_need {
                                 h_lo = h_min;
                             }
-                            let mut ordered: u32 = 0u32;
+                            let mut ordered = 0u32;
                             if o_go != 0u32 {
                                 if m_ok != 0u32 {
                                     if h_lo <= h_hi {
@@ -4013,7 +4013,7 @@ pub fn kernel_lane(
                             // One visit: this `(c, n, o)` heavy vector with a
                             // non-empty hydrogen range. Stop BEFORE the visit
                             // that would exceed the budget.
-                            let mut visit_this: u32 = 0u32;
+                            let mut visit_this = 0u32;
                             if o_go != 0u32 {
                                 if t_ok != 0u32 {
                                     if ordered != 0u32 {
@@ -4029,7 +4029,7 @@ pub fn kernel_lane(
                                     stop = 1u32;
                                 }
                             }
-                            let mut counted: u32 = 0u32;
+                            let mut counted = 0u32;
                             if visit_this != 0u32 {
                                 if visited < budget_eff {
                                     if stop == 0u32 {
@@ -4051,21 +4051,21 @@ pub fn kernel_lane(
                                     caps_c, seen_c, caps_h, seen_h, max_u32,
                                 );
                                 let mut h: u32 = h_lo;
-                                let mut h_done: u32 = 0u32;
-                                let mut h_more: u32 = 1u32;
+                                let mut h_done = 0u32;
+                                let mut h_more = 1u32;
                                 while h_more != 0u32 {
                                     // Guard FIRST for `h` as well:
                                     // `h <= (hi - m) / m_h` (then the product
                                     // and the sum cannot wrap).
-                                    let mut h_admit: u32 = 0u32;
+                                    let mut h_admit = 0u32;
                                     if h <= h_allow {
                                         h_admit = 1u32;
                                     }
                                     if h_admit == 0u32 {
                                         h_done = 1u32;
                                     }
-                                    let mut h_prod: u32 = 0u32;
-                                    let mut h_prod_ok: u32 = 0u32;
+                                    let mut h_prod = 0u32;
+                                    let mut h_prod_ok = 0u32;
                                     if h_admit != 0u32 {
                                         if m_h != 0u32 {
                                             if h <= max_u32 / m_h {
@@ -4080,7 +4080,7 @@ pub fn kernel_lane(
                                             mass = m + h_prod;
                                         }
                                     }
-                                    let mut mass_ok: u32 = 0u32;
+                                    let mut mass_ok = 0u32;
                                     if h_admit != 0u32 {
                                         if h_prod_ok != 0u32 {
                                             if mass <= hi {
@@ -4093,11 +4093,11 @@ pub fn kernel_lane(
                                         cl, br, ii, res_c, res_h, res_n, res_o, res_f,
                                         res_p, res_s, res_cl, res_br, res_ii, max_u32,
                                     );
-                                    let mut v_join: u32 = 0u32;
+                                    let mut v_join = 0u32;
                                     if vflag != 0u32 {
                                         v_join = 1u32;
                                     }
-                                    let mut v_amb: u32 = 0u32;
+                                    let mut v_amb = 0u32;
                                     if vflag == 2u32 {
                                         v_amb = 1u32;
                                     }
@@ -4146,21 +4146,21 @@ pub fn kernel_lane(
                                     {
                                         ok_all = 0u32;
                                     }
-                                    let mut gval: u32 = 0u32;
-                                    let mut grank_ok: u32 = 0u32;
+                                    let mut gval = 0u32;
+                                    let mut grank_ok = 0u32;
                                     if joined <= max_u32 - offset {
                                         gval = offset + joined;
                                         grank_ok = 1u32;
                                     }
-                                    let mut wbase: u32 = 0u32;
-                                    let mut wend_rel_ok: u32 = 0u32;
+                                    let mut wbase = 0u32;
+                                    let mut wend_rel_ok = 0u32;
                                     if gval <= max_u32 / LANE_RECORD_WORDS {
                                         wbase = gval * LANE_RECORD_WORDS;
                                         if wbase <= max_u32 - LANE_RECORD_WORDS {
                                             wend_rel_ok = 1u32;
                                         }
                                     }
-                                    let mut write_it: u32 = 0u32;
+                                    let mut write_it = 0u32;
                                     if mode == LANE_MODE_FILL {
                                         write_it = 1u32;
                                     }
@@ -4199,7 +4199,7 @@ pub fn kernel_lane(
                                         buf[(waddr + 8u32) as usize] = br;
                                         buf[(waddr + 9u32) as usize] = ii;
                                         buf[(waddr + 10u32) as usize] = mass;
-                                        let mut flag: u32 = 1u32;
+                                        let mut flag = 1u32;
                                         if v_amb != 0u32 {
                                             flag = 2u32;
                                         }
@@ -4349,10 +4349,10 @@ pub fn kernel_offsets(
     let cbase = b * 5u32;
     let mut running_j: u32 = 0;
     let mut running_v: u32 = 0;
-    let mut any_exh: u32 = 0u32;
-    let mut sat: u32 = 0u32;
+    let mut any_exh = 0u32;
+    let mut sat = 0u32;
     let mut r: u32 = 0;
-    let mut r_more: u32 = 1u32;
+    let mut r_more = 1u32;
     if n_p == 0u32 {
         r_more = 0u32;
     }
@@ -4361,7 +4361,7 @@ pub fn kernel_offsets(
         let jr = k_read(lane_stats, sbase + r * 2u32, stats_len);
         let vw = k_read(lane_stats, sbase + r * 2u32 + 1u32, stats_len);
         let vr = vw & LANE_VISITED_MASK;
-        let mut exh: u32 = 0u32;
+        let mut exh = 0u32;
         if vw & LANE_EXHAUSTED_BIT != 0u32 {
             exh = 1u32;
         }
@@ -4393,11 +4393,11 @@ pub fn kernel_offsets(
     if running_j < cap {
         scored = running_j;
     }
-    let mut trunc: u32 = 0u32;
+    let mut trunc = 0u32;
     if running_j > scored {
         trunc = 1u32;
     }
-    let mut exhausted: u32 = 0u32;
+    let mut exhausted = 0u32;
     if any_exh != 0u32 {
         exhausted = 1u32;
     }
@@ -4407,7 +4407,7 @@ pub fn kernel_offsets(
     if sat != 0u32 {
         exhausted = 1u32;
     }
-    let mut status: u32 = 0u32;
+    let mut status = 0u32;
     if exhausted != 0u32 {
         status = bit_exhausted;
     }
@@ -4416,7 +4416,7 @@ pub fn kernel_offsets(
             status = bit_absent;
         }
     }
-    let mut complete: u32 = 0u32;
+    let mut complete = 0u32;
     if exhausted == 0u32 {
         complete = 1u32;
     }
@@ -4444,7 +4444,7 @@ pub fn kernel_pad(
     cap: u32,
     max_u32: u32,
 ) {
-    let mut pad: u32 = 0u32;
+    let mut pad = 0u32;
     if slot >= scored {
         if slot < cap {
             pad = 1u32;

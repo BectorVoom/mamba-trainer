@@ -27,6 +27,7 @@
 //! SIMD on the CPU and vector loads on a GPU. `tests/entity_kernels_wide.rs`
 //! checks each kernel at a shape that exercises both.
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d_spans, line_size_for};
@@ -43,12 +44,12 @@ fn gcd(a: usize, b: usize) -> usize {
 /// `parts` — the extents, offsets and strides a kernel indexes in vectors — so
 /// no vector straddles a row or a band. With `ids`, the width must also suit a
 /// `u32` vector, for a kernel that moves argmax indices at the same width.
-fn line_dividing<R: Runtime, E: FloatElem>(
-    client: &ComputeClient<R>,
+fn line_dividing<E: FloatElem>(
+    client: &Client,
     parts: &[usize],
     ids: bool,
 ) -> usize {
-    let line = line_size_for::<R, E>(client, parts.iter().fold(0, |g, &p| gcd(g, p)));
+    let line = line_size_for::<E>(client, parts.iter().fold(0, |g, &p| gcd(g, p)));
     if !ids {
         return line;
     }
@@ -62,11 +63,11 @@ fn line_dividing<R: Runtime, E: FloatElem>(
 /// and the row's mean weights, legal flags and `any` from it.
 #[cube]
 #[allow(clippy::too_many_arguments)]
-fn entity_prepare_stats<F: Float + CubeElement>(
-    obs: &Array<F>,
-    mean_w: &mut Array<F>,
-    legal: &mut Array<F>,
-    any: &mut Array<F>,
+fn entity_prepare_stats<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    obs: &[F],
+    mean_w: &mut [F],
+    legal: &mut [F],
+    any: &mut [F],
     base: usize,
     row: usize,
     count: usize,
@@ -104,12 +105,12 @@ fn entity_prepare_stats<F: Float + CubeElement>(
 ///   walking its own contiguous span of lanes, and coalescing buys nothing.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn entity_prepare_kernel<F: Float + CubeElement>(
-    obs: &Array<F>,
-    features: &mut Array<F>,
-    mean_w: &mut Array<F>,
-    legal: &mut Array<F>,
-    any: &mut Array<F>,
+fn entity_prepare_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    obs: &[F],
+    features: &mut [F],
+    mean_w: &mut [F],
+    legal: &mut [F],
+    any: &mut [F],
     off: usize,
     count: usize,
     feats: usize,
@@ -195,10 +196,10 @@ fn entity_prepare_kernel<F: Float + CubeElement>(
 ///   presence column, `lanes = rows · (1 + N)`.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn entity_prepare_backward_kernel<F: Float + CubeElement>(
-    grad_features: &Array<F>,
-    obs: &Array<F>,
-    d_obs: &mut Array<F>,
+fn entity_prepare_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    grad_features: &[F],
+    obs: &[F],
+    d_obs: &mut [F],
     off: usize,
     count: usize,
     feats: usize,
@@ -323,7 +324,7 @@ pub fn entity_prepare<R: Runtime, E: FloatElem>(
     };
     let (cube_count, cube_dim, span) = launch_1d_spans(obs.client(), lanes, work);
     unsafe {
-        entity_prepare_kernel::launch_unchecked::<E, R>(
+        entity_prepare_kernel::launch_unchecked::<E>(
             obs.client(),
             cube_count,
             cube_dim,
@@ -394,7 +395,7 @@ pub fn entity_prepare_backward<R: Runtime, E: FloatElem>(
     };
     let (cube_count, cube_dim, span) = launch_1d_spans(obs.client(), lanes, work);
     unsafe {
-        entity_prepare_backward_kernel::launch_unchecked::<E, R>(
+        entity_prepare_backward_kernel::launch_unchecked::<E>(
             obs.client(),
             cube_count,
             cube_dim,
@@ -451,13 +452,13 @@ pub fn entity_prepare_backward<R: Runtime, E: FloatElem>(
 /// exactly as a scalar lane would.
 #[cube]
 #[allow(clippy::too_many_arguments)]
-fn entity_pool_body<F: Float + CubeElement, N: Size>(
-    e: &Array<Vector<F, N>>,
-    mean_w: &Array<F>,
-    legal: &Array<F>,
-    any: &Array<F>,
-    joined: &mut Array<Vector<F, N>>,
-    argmax: &mut Array<Vector<u32, N>>,
+fn entity_pool_body<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    e: &[Vector<F, N>],
+    mean_w: &[F],
+    legal: &[F],
+    any: &[F],
+    joined: &mut [Vector<F, N>],
+    argmax: &mut [Vector<u32, N>],
     row: usize,
     j: usize,
     count: usize,
@@ -484,7 +485,7 @@ fn entity_pool_body<F: Float + CubeElement, N: Size>(
         if comptime!(has_max) {
             if f32::cast_from(legal[row * count + n]) != 0.0 {
                 if seen {
-                    let take = x.greater_than(best);
+                    let take = x.greater_than(&best);
                     best = select_many(take, x, best);
                     idx = select_many(take, Vector::<u32, N>::new(n as u32), idx);
                 } else {
@@ -513,14 +514,14 @@ fn entity_pool_body<F: Float + CubeElement, N: Size>(
 /// `span` at a time by each unit.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn entity_pool_kernel<F: Float + CubeElement, N: Size>(
-    e: &Array<Vector<F, N>>,
-    mean_w: &Array<F>,
-    legal: &Array<F>,
-    any: &Array<F>,
-    obs: &Array<Vector<F, N>>,
-    joined: &mut Array<Vector<F, N>>,
-    argmax: &mut Array<Vector<u32, N>>,
+fn entity_pool_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    e: &[Vector<F, N>],
+    mean_w: &[F],
+    legal: &[F],
+    any: &[F],
+    obs: &[Vector<F, N>],
+    joined: &mut [Vector<F, N>],
+    argmax: &mut [Vector<u32, N>],
     count: usize,
     width: usize,
     stride_w: usize,
@@ -594,13 +595,13 @@ fn entity_pool_kernel<F: Float + CubeElement, N: Size>(
 /// index here instead of sharing it.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn entity_pool_backward_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    mean_w: &Array<F>,
-    legal: &Array<F>,
-    any: &Array<F>,
-    argmax: &Array<Vector<u32, N>>,
-    d_e: &mut Array<Vector<F, N>>,
+fn entity_pool_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    mean_w: &[F],
+    legal: &[F],
+    any: &[F],
+    argmax: &[Vector<u32, N>],
+    d_e: &mut [Vector<F, N>],
     count: usize,
     width: usize,
     stride_w: usize,
@@ -628,7 +629,7 @@ fn entity_pool_backward_kernel<F: Float + CubeElement, N: Size>(
         }
         if comptime!(has_max) {
             if f32::cast_from(any[row]) != 0.0 {
-                let hit = argmax[row * width + j].equal(Vector::<u32, N>::new(n as u32));
+                let hit = argmax[row * width + j].equal(&Vector::<u32, N>::new(n as u32));
                 let term = Vector::<f32, N>::cast_from(grad[row * stride_w + off_max + j])
                     * Vector::<f32, N>::new(f32::cast_from(legal[row * count + n]));
                 v += select_many(hit, term, zero);
@@ -730,7 +731,7 @@ pub fn entity_pool<R: Runtime, E: FloatElem>(
     if rows == 0 || gc + width == 0 {
         return Ok(());
     }
-    let line = line_dividing::<R, E>(
+    let line = line_dividing::<E>(
         joined.client(),
         &[
             width,
@@ -745,7 +746,7 @@ pub fn entity_pool<R: Runtime, E: FloatElem>(
     let lanes = rows * (gc + width) / line;
     let (cube_count, cube_dim, span) = launch_1d_spans(joined.client(), lanes, line * (count + 1));
     unsafe {
-        entity_pool_kernel::launch_unchecked::<E, R>(
+        entity_pool_kernel::launch_unchecked::<E>(
             joined.client(),
             cube_count,
             cube_dim,
@@ -821,7 +822,7 @@ pub fn entity_pool_backward<R: Runtime, E: FloatElem>(
     if rows * count * width == 0 {
         return Ok(d_e);
     }
-    let line = line_dividing::<R, E>(
+    let line = line_dividing::<E>(
         grad.client(),
         &[
             width,
@@ -834,7 +835,7 @@ pub fn entity_pool_backward<R: Runtime, E: FloatElem>(
     let lanes = rows * count * width / line;
     let (cube_count, cube_dim, span) = launch_1d_spans(grad.client(), lanes, line);
     unsafe {
-        entity_pool_backward_kernel::launch_unchecked::<E, R>(
+        entity_pool_backward_kernel::launch_unchecked::<E>(
             grad.client(),
             cube_count,
             cube_dim,
@@ -887,13 +888,13 @@ pub fn entity_pool_backward<R: Runtime, E: FloatElem>(
 /// is unreachable.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn pointer_additive_kernel<F: Float + CubeElement, N: Size>(
-    k: &Array<Vector<F, N>>,
-    q: &Array<Vector<F, N>>,
-    v: &Array<Vector<F, N>>,
-    legal: &Array<F>,
-    extra: &Array<F>,
-    logits: &mut Array<F>,
+fn pointer_additive_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    k: &[Vector<F, N>],
+    q: &[Vector<F, N>],
+    v: &[Vector<F, N>],
+    legal: &[F],
+    extra: &[F],
+    logits: &mut [F],
     count: usize,
     h: usize,
     kx: usize,
@@ -917,13 +918,13 @@ fn pointer_additive_kernel<F: Float + CubeElement, N: Size>(
                 for i in 0..h {
                     let pre = Vector::<f32, N>::cast_from(k[(row * count + c) * h + i])
                         + Vector::<f32, N>::cast_from(q[row * h + i]);
-                    let relu = select_many(pre.less_than(zero), zero, pre);
+                    let relu = select_many(pre.less_than(&zero), zero, pre);
                     acc += Vector::<f32, N>::cast_from(v[i]) * relu;
                 }
-                let mut total = acc[0];
+                let mut total = acc.extract(0usize);
                 #[unroll]
                 for lane in 1..N::value() {
-                    total += acc[lane];
+                    total += acc.extract(lane);
                 }
                 logits[pos] = F::cast_from(total);
             } else {
@@ -1004,10 +1005,10 @@ pub fn pointer_additive<R: Runtime, E: FloatElem>(
     if lanes == 0 {
         return Ok(logits);
     }
-    let line = line_dividing::<R, E>(k.client(), &[h], false);
+    let line = line_dividing::<E>(k.client(), &[h], false);
     let (cube_count, cube_dim, span) = launch_1d_spans(k.client(), lanes, h);
     unsafe {
-        pointer_additive_kernel::launch_unchecked::<E, R>(
+        pointer_additive_kernel::launch_unchecked::<E>(
             k.client(),
             cube_count,
             cube_dim,
@@ -1046,14 +1047,14 @@ pub fn pointer_additive<R: Runtime, E: FloatElem>(
 /// `relu` rule's `gt_scalar` is. A masked slot gets exactly zero.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn pointer_additive_dk_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<F>,
-    k: &Array<Vector<F, N>>,
-    q: &Array<Vector<F, N>>,
-    v: &Array<Vector<F, N>>,
-    legal: &Array<F>,
-    d_k: &mut Array<Vector<F, N>>,
-    d_extra: &mut Array<F>,
+fn pointer_additive_dk_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[F],
+    k: &[Vector<F, N>],
+    q: &[Vector<F, N>],
+    v: &[Vector<F, N>],
+    legal: &[F],
+    d_k: &mut [Vector<F, N>],
+    d_extra: &mut [F],
     count: usize,
     h: usize,
     kx: usize,
@@ -1077,7 +1078,7 @@ fn pointer_additive_dk_kernel<F: Float + CubeElement, N: Size>(
             let row = pos / (h * count);
             let pre = Vector::<f32, N>::cast_from(k[(row * count + nn) * h + hh])
                 + Vector::<f32, N>::cast_from(q[row * h + hh]);
-            let gate = select_many(pre.greater_than(zero), one, zero);
+            let gate = select_many(pre.greater_than(&zero), one, zero);
             let g = f32::cast_from(grad[row * cols + nn]) * f32::cast_from(legal[row * count + nn]);
             let val = Vector::<f32, N>::new(g) * Vector::<f32, N>::cast_from(v[hh]) * gate;
             d_k[pos] = Vector::<F, N>::cast_from(val);
@@ -1127,7 +1128,7 @@ pub fn pointer_additive_backward_dk<R: Runtime, E: FloatElem>(
     }
     let d_k = Tensor::empty(Shape::new(vec![rows, n, h]), grad.device());
     let d_extra = Tensor::empty(Shape::new(vec![rows, kx]), grad.device());
-    let line = line_dividing::<R, E>(grad.client(), &[h], false);
+    let line = line_dividing::<E>(grad.client(), &[h], false);
     let dk_lanes = rows * n * h / line;
     let lanes = dk_lanes + rows * kx;
     if lanes == 0 {
@@ -1135,7 +1136,7 @@ pub fn pointer_additive_backward_dk<R: Runtime, E: FloatElem>(
     }
     let (cube_count, cube_dim, span) = launch_1d_spans(grad.client(), lanes, line);
     unsafe {
-        pointer_additive_dk_kernel::launch_unchecked::<E, R>(
+        pointer_additive_dk_kernel::launch_unchecked::<E>(
             grad.client(),
             cube_count,
             cube_dim,
@@ -1170,14 +1171,14 @@ pub fn pointer_additive_backward_dk<R: Runtime, E: FloatElem>(
 /// conventions as [`pointer_additive_dk_kernel`].
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn pointer_additive_dq_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<F>,
-    k: &Array<Vector<F, N>>,
-    q: &Array<Vector<F, N>>,
-    v: &Array<Vector<F, N>>,
-    legal: &Array<F>,
-    d_q: &mut Array<Vector<F, N>>,
-    dv_partial: &mut Array<Vector<F, N>>,
+fn pointer_additive_dq_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[F],
+    k: &[Vector<F, N>],
+    q: &[Vector<F, N>],
+    v: &[Vector<F, N>],
+    legal: &[F],
+    d_q: &mut [Vector<F, N>],
+    dv_partial: &mut [Vector<F, N>],
     count: usize,
     h: usize,
     cols: usize,
@@ -1202,7 +1203,7 @@ fn pointer_additive_dq_kernel<F: Float + CubeElement, N: Size>(
                 f32::cast_from(grad[row * cols + nn]) * f32::cast_from(legal[row * count + nn]),
             );
             let pre = Vector::<f32, N>::cast_from(k[(row * count + nn) * h + hh]) + qh;
-            let open = pre.greater_than(zero);
+            let open = pre.greater_than(&zero);
             dq += select_many(open, g * vh, zero);
             dv += select_many(open, g * pre, zero);
         }
@@ -1244,14 +1245,14 @@ pub fn pointer_additive_backward_dq<R: Runtime, E: FloatElem>(
     }
     let d_q = Tensor::empty(Shape::new(vec![rows, h]), grad.device());
     let dv_partial = Tensor::empty(Shape::new(vec![rows, h]), grad.device());
-    let line = line_dividing::<R, E>(grad.client(), &[h], false);
+    let line = line_dividing::<E>(grad.client(), &[h], false);
     let lanes = rows * h / line;
     if lanes == 0 {
         return Ok((d_q, dv_partial));
     }
     let (cube_count, cube_dim, span) = launch_1d_spans(grad.client(), lanes, line * (n + 1));
     unsafe {
-        pointer_additive_dq_kernel::launch_unchecked::<E, R>(
+        pointer_additive_dq_kernel::launch_unchecked::<E>(
             grad.client(),
             cube_count,
             cube_dim,
@@ -1282,12 +1283,12 @@ pub fn pointer_additive_backward_dq<R: Runtime, E: FloatElem>(
 /// positions write exactly `F::min_value()`; accumulation is in `f32`.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn pointer_dot_kernel<F: Float + CubeElement, N: Size>(
-    e: &Array<Vector<F, N>>,
-    qd: &Array<Vector<F, N>>,
-    legal: &Array<F>,
-    extra: &Array<F>,
-    logits: &mut Array<F>,
+fn pointer_dot_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    e: &[Vector<F, N>],
+    qd: &[Vector<F, N>],
+    legal: &[F],
+    extra: &[F],
+    logits: &mut [F],
     count: usize,
     d: usize,
     kx: usize,
@@ -1311,10 +1312,10 @@ fn pointer_dot_kernel<F: Float + CubeElement, N: Size>(
                     acc += Vector::<f32, N>::cast_from(e[(row * count + c) * d + i])
                         * Vector::<f32, N>::cast_from(qd[row * d + i]);
                 }
-                let mut total = acc[0];
+                let mut total = acc.extract(0usize);
                 #[unroll]
                 for lane in 1..N::value() {
-                    total += acc[lane];
+                    total += acc.extract(lane);
                 }
                 logits[pos] = F::cast_from(total);
             } else {
@@ -1388,10 +1389,10 @@ pub fn pointer_dot<R: Runtime, E: FloatElem>(
     if lanes == 0 {
         return Ok(logits);
     }
-    let line = line_dividing::<R, E>(e.client(), &[d], false);
+    let line = line_dividing::<E>(e.client(), &[d], false);
     let (cube_count, cube_dim, span) = launch_1d_spans(e.client(), lanes, d);
     unsafe {
-        pointer_dot_kernel::launch_unchecked::<E, R>(
+        pointer_dot_kernel::launch_unchecked::<E>(
             e.client(),
             cube_count,
             cube_dim,
@@ -1425,12 +1426,12 @@ pub fn pointer_dot<R: Runtime, E: FloatElem>(
 /// `mask_logits` rule multiplies by `legal`.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn pointer_dot_de_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<F>,
-    qd: &Array<Vector<F, N>>,
-    legal: &Array<F>,
-    d_e: &mut Array<Vector<F, N>>,
-    d_extra: &mut Array<F>,
+fn pointer_dot_de_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[F],
+    qd: &[Vector<F, N>],
+    legal: &[F],
+    d_e: &mut [Vector<F, N>],
+    d_extra: &mut [F],
     count: usize,
     d: usize,
     kx: usize,
@@ -1494,7 +1495,7 @@ pub fn pointer_dot_backward_de<R: Runtime, E: FloatElem>(
     }
     let d_e = Tensor::empty(Shape::new(vec![rows, n, d]), grad.device());
     let d_extra = Tensor::empty(Shape::new(vec![rows, kx]), grad.device());
-    let line = line_dividing::<R, E>(grad.client(), &[d], false);
+    let line = line_dividing::<E>(grad.client(), &[d], false);
     let de_lanes = rows * n * d / line;
     let lanes = de_lanes + rows * kx;
     if lanes == 0 {
@@ -1502,7 +1503,7 @@ pub fn pointer_dot_backward_de<R: Runtime, E: FloatElem>(
     }
     let (cube_count, cube_dim, span) = launch_1d_spans(grad.client(), lanes, line);
     unsafe {
-        pointer_dot_de_kernel::launch_unchecked::<E, R>(
+        pointer_dot_de_kernel::launch_unchecked::<E>(
             grad.client(),
             cube_count,
             cube_dim,
@@ -1531,11 +1532,11 @@ pub fn pointer_dot_backward_de<R: Runtime, E: FloatElem>(
 /// `d_qd[row, d] = Σ_n g[row, n] * legal[row, n] * e[row, n, d]`.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn pointer_dot_dqd_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<F>,
-    e: &Array<Vector<F, N>>,
-    legal: &Array<F>,
-    d_qd: &mut Array<Vector<F, N>>,
+fn pointer_dot_dqd_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[F],
+    e: &[Vector<F, N>],
+    legal: &[F],
+    d_qd: &mut [Vector<F, N>],
     count: usize,
     d: usize,
     cols: usize,
@@ -1587,14 +1588,14 @@ pub fn pointer_dot_backward_dqd<R: Runtime, E: FloatElem>(
         )));
     }
     let d_qd = Tensor::empty(Shape::new(vec![rows, d]), grad.device());
-    let line = line_dividing::<R, E>(grad.client(), &[d], false);
+    let line = line_dividing::<E>(grad.client(), &[d], false);
     let lanes = rows * d / line;
     if lanes == 0 {
         return Ok(d_qd);
     }
     let (cube_count, cube_dim, span) = launch_1d_spans(grad.client(), lanes, line * (n + 1));
     unsafe {
-        pointer_dot_dqd_kernel::launch_unchecked::<E, R>(
+        pointer_dot_dqd_kernel::launch_unchecked::<E>(
             grad.client(),
             cube_count,
             cube_dim,
@@ -1630,10 +1631,10 @@ pub fn pointer_dot_backward_dqd<R: Runtime, E: FloatElem>(
 /// Accumulation is in `f32` whatever `E` is, so narrow storage does not
 /// change the rounding of the sum.
 #[cube(launch_unchecked)]
-fn bias_relu_kernel<F: Float + CubeElement, N: Size>(
-    pre: &Array<Vector<F, N>>,
-    bias: &Array<Vector<F, N>>,
-    out: &mut Array<Vector<F, N>>,
+fn bias_relu_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    pre: &[Vector<F, N>],
+    bias: &[Vector<F, N>],
+    out: &mut [Vector<F, N>],
     h: usize,
     lanes: usize,
     span: usize,
@@ -1646,7 +1647,7 @@ fn bias_relu_kernel<F: Float + CubeElement, N: Size>(
     let zero = Vector::<f32, N>::new(0.0_f32);
     for pos in start..end {
         let v = Vector::<f32, N>::cast_from(pre[pos]) + Vector::<f32, N>::cast_from(bias[pos % h]);
-        out[pos] = Vector::<F, N>::cast_from(select_many(v.less_than(zero), zero, v));
+        out[pos] = Vector::<F, N>::cast_from(select_many(v.less_than(&zero), zero, v));
     }
 }
 
@@ -1662,10 +1663,10 @@ fn bias_relu_kernel<F: Float + CubeElement, N: Size>(
 /// `reduce_grad_to` — exactly what [`crate::autograd::Var::add`]'s rule does
 /// for a broadcast bias, so the gradient is identical.
 #[cube(launch_unchecked)]
-fn bias_relu_backward_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    y: &Array<Vector<F, N>>,
-    d_pre: &mut Array<Vector<F, N>>,
+fn bias_relu_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    y: &[Vector<F, N>],
+    d_pre: &mut [Vector<F, N>],
     lanes: usize,
     span: usize,
 ) {
@@ -1678,7 +1679,7 @@ fn bias_relu_backward_kernel<F: Float + CubeElement, N: Size>(
     let one = Vector::<f32, N>::new(1.0_f32);
     for pos in start..end {
         let gate = select_many(
-            Vector::<f32, N>::cast_from(y[pos]).greater_than(zero),
+            Vector::<f32, N>::cast_from(y[pos]).greater_than(&zero),
             one,
             zero,
         );
@@ -1723,11 +1724,11 @@ pub fn bias_relu<R: Runtime, E: FloatElem>(
     if out.is_empty() {
         return Ok(out);
     }
-    let line = line_dividing::<R, E>(pre.client(), &[h], false);
+    let line = line_dividing::<E>(pre.client(), &[h], false);
     let lanes = out.len() / line;
     let (cube_count, cube_dim, span) = launch_1d_spans(pre.client(), lanes, line);
     unsafe {
-        bias_relu_kernel::launch_unchecked::<E, R>(
+        bias_relu_kernel::launch_unchecked::<E>(
             pre.client(),
             cube_count,
             cube_dim,
@@ -1760,11 +1761,11 @@ pub fn bias_relu_backward<R: Runtime, E: FloatElem>(
     if d_pre.is_empty() {
         return Ok(d_pre);
     }
-    let line = line_dividing::<R, E>(grad.client(), &[d_pre.len()], false);
+    let line = line_dividing::<E>(grad.client(), &[d_pre.len()], false);
     let lanes = d_pre.len() / line;
     let (cube_count, cube_dim, span) = launch_1d_spans(grad.client(), lanes, line);
     unsafe {
-        bias_relu_backward_kernel::launch_unchecked::<E, R>(
+        bias_relu_backward_kernel::launch_unchecked::<E>(
             grad.client(),
             cube_count,
             cube_dim,

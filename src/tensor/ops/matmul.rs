@@ -28,6 +28,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d, line_size_for};
@@ -339,10 +340,10 @@ const CPU_ROW_TILED_MIN_ROWS: usize = 4;
 /// which is the whole of the mixed-precision mode. The ordinary path instantiates
 /// `FS = F`, where the widening cast is the identity and nothing changes.
 #[cube(launch_unchecked)]
-fn matmul_simple_kernel<FS: Float + CubeElement, F: Float + CubeElement, N: Size>(
-    lhs: &Array<FS>,
-    rhs: &Array<Vector<FS, N>>,
-    out: &mut Array<Vector<F, N>>,
+fn matmul_simple_kernel<FS: Float + CubeElement + LaunchArg<RuntimeArg = FS>, F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    lhs: &[FS],
+    rhs: &[Vector<FS, N>],
+    out: &mut [Vector<F, N>],
     m: usize,
     n_lines: usize,
     k: usize,
@@ -375,10 +376,10 @@ fn matmul_simple_kernel<FS: Float + CubeElement, F: Float + CubeElement, N: Size
 /// runtime too — and faster there as well, for the same reason: the simple
 /// kernel's strided walk down a column of `rhs` is a cache line per multiply-add.
 #[cube(launch_unchecked)]
-fn matmul_row_tiled_kernel<FS: Float + CubeElement, F: Float + CubeElement, N: Size>(
-    lhs: &Array<FS>,
-    rhs: &Array<Vector<FS, N>>,
-    out: &mut Array<Vector<F, N>>,
+fn matmul_row_tiled_kernel<FS: Float + CubeElement + LaunchArg<RuntimeArg = FS>, F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    lhs: &[FS],
+    rhs: &[Vector<FS, N>],
+    out: &mut [Vector<F, N>],
     m: usize,
     n_lines: usize,
     k: usize,
@@ -642,10 +643,10 @@ const BLOCK_TALL: BlockShape = BLOCK_CANDIDATES[0];
 /// stage consecutive `k` for one column and their shared-memory addresses are a
 /// block edge apart.
 #[cube(launch_unchecked)]
-fn matmul_block_tiled_t_kernel<FS: Float + CubeElement, F: Float + CubeElement>(
-    lhs: &Array<FS>,
-    rhs: &Array<FS>,
-    out: &mut Array<F>,
+fn matmul_block_tiled_t_kernel<FS: Float + CubeElement + LaunchArg<RuntimeArg = FS>, F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    lhs: &[FS],
+    rhs: &[FS],
+    out: &mut [F],
     m: usize,
     n: usize,
     k: usize,
@@ -676,8 +677,8 @@ fn matmul_block_tiled_t_kernel<FS: Float + CubeElement, F: Float + CubeElement>(
 
     let a_stride = bm + 1;
     let b_stride = bn + 1;
-    let mut sa = SharedMemory::<FS>::new(bk * (bm + 1));
-    let mut sb = SharedMemory::<FS>::new(bk * (bn + 1));
+    let mut sa = Shared::<[FS]>::new_slice(bk * (bm + 1));
+    let mut sb = Shared::<[FS]>::new_slice(bk * (bn + 1));
 
     let mut acc = Array::<F>::new(tm * tn);
     #[unroll]
@@ -948,10 +949,10 @@ fn matmul_block_tiled_t_kernel<FS: Float + CubeElement, F: Float + CubeElement>(
 /// any `m`, `n`, `k` works as long as the vector width divides `n`; a shape that
 /// divides the block simply never takes the false branch.
 #[cube(launch_unchecked)]
-fn matmul_block_tiled_kernel<FS: Float + CubeElement, F: Float + CubeElement, N: Size>(
-    lhs: &Array<FS>,
-    rhs: &Array<Vector<FS, N>>,
-    out: &mut Array<Vector<F, N>>,
+fn matmul_block_tiled_kernel<FS: Float + CubeElement + LaunchArg<RuntimeArg = FS>, F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    lhs: &[FS],
+    rhs: &[Vector<FS, N>],
+    out: &mut [Vector<F, N>],
     m: usize,
     n_lines: usize,
     k: usize,
@@ -989,8 +990,8 @@ fn matmul_block_tiled_kernel<FS: Float + CubeElement, F: Float + CubeElement, N:
     let b_line = unit % block_lines;
 
     let a_stride = bm + 1;
-    let mut sa = SharedMemory::<FS>::new(bk * (bm + 1));
-    let mut sb = SharedMemory::<Vector<FS, N>>::new(bk * (bn / tn));
+    let mut sa = Shared::<[FS]>::new_slice(bk * (bm + 1));
+    let mut sb = Shared::<[Vector<FS, N>]>::new_slice(bk * (bn / tn));
 
     let mut acc = Array::<Vector<F, N>>::new(tm);
     #[unroll]
@@ -1095,10 +1096,10 @@ fn matmul_block_tiled_kernel<FS: Float + CubeElement, F: Float + CubeElement, N:
 }
 
 #[cube(launch_unchecked)]
-fn matmul_tiled_kernel<FS: Float + CubeElement, F: Float + CubeElement>(
-    lhs: &Array<FS>,
-    rhs: &Array<FS>,
-    out: &mut Array<F>,
+fn matmul_tiled_kernel<FS: Float + CubeElement + LaunchArg<RuntimeArg = FS>, F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    lhs: &[FS],
+    rhs: &[FS],
+    out: &mut [F],
     m: usize,
     n: usize,
     k: usize,
@@ -1112,8 +1113,8 @@ fn matmul_tiled_kernel<FS: Float + CubeElement, F: Float + CubeElement>(
     let row = CUBE_POS_Y as usize * tile + ty;
     let col = CUBE_POS_X as usize * tile + tx;
 
-    let mut tile_a = SharedMemory::<FS>::new(tile * tile);
-    let mut tile_b = SharedMemory::<FS>::new(tile * tile);
+    let mut tile_a = Shared::<[FS]>::new_slice(tile * tile);
+    let mut tile_b = Shared::<[FS]>::new_slice(tile * tile);
 
     let lhs_base = batch * lhs_batch_stride;
     let rhs_base = batch * rhs_batch_stride;
@@ -1166,10 +1167,10 @@ fn matmul_tiled_kernel<FS: Float + CubeElement, F: Float + CubeElement>(
 /// distinct banks for every block edge this crate uses (all multiples of eight),
 /// where the plain kernel's pad of one leaves half of them colliding.
 #[cube(launch_unchecked)]
-fn matmul_block_tiled_vec_kernel<FS: Float + CubeElement, F: Float + CubeElement, N: Size>(
-    lhs: &Array<Vector<FS, N>>,
-    rhs: &Array<Vector<FS, N>>,
-    out: &mut Array<Vector<F, N>>,
+fn matmul_block_tiled_vec_kernel<FS: Float + CubeElement + LaunchArg<RuntimeArg = FS>, F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    lhs: &[Vector<FS, N>],
+    rhs: &[Vector<FS, N>],
+    out: &mut [Vector<F, N>],
     m: usize,
     n_lines: usize,
     k_lines: usize,
@@ -1205,8 +1206,8 @@ fn matmul_block_tiled_vec_kernel<FS: Float + CubeElement, F: Float + CubeElement
     let b_line = unit % block_lines;
 
     let a_stride = bm + 2;
-    let mut sa = SharedMemory::<FS>::new(bk * (bm + 2));
-    let mut sb = SharedMemory::<Vector<FS, N>>::new(bk * (bn / tn));
+    let mut sa = Shared::<[FS]>::new_slice(bk * (bm + 2));
+    let mut sb = Shared::<[Vector<FS, N>]>::new_slice(bk * (bn / tn));
 
     let mut acc = Array::<Vector<F, N>>::new(tm);
     #[unroll]
@@ -1247,7 +1248,7 @@ fn matmul_block_tiled_vec_kernel<FS: Float + CubeElement, F: Float + CubeElement
             let v = a_pref[t];
             #[unroll]
             for j in 0..tn {
-                sa[(a_col * tn + j) * a_stride + row] = v[j];
+                sa[(a_col * tn + j) * a_stride + row] = v.extract(j);
             }
         }
         #[unroll]
@@ -1344,8 +1345,8 @@ pub fn cmma_available<R: Runtime>(
 ) -> bool {
     match precision {
         MatmulPrecision::F32 => false,
-        MatmulPrecision::Bf16 => cmma_supported::<R, half::bf16, f32>(device.client()),
-        MatmulPrecision::F16 => cmma_supported::<R, half::f16, f32>(device.client()),
+        MatmulPrecision::Bf16 => cmma_supported::<half::bf16, f32>(device.client()),
+        MatmulPrecision::F16 => cmma_supported::<half::f16, f32>(device.client()),
     }
 }
 
@@ -1415,12 +1416,12 @@ fn plane_sync_if(#[comptime] enabled: bool) {
 }
 
 #[cube(launch_unchecked)]
-fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float + CubeElement, V: Size>(
-    lhs: &Array<FI>,
-    lhs_vec: &Array<Vector<FI, V>>,
-    rhs: &Array<FI>,
-    rhs_vec: &Array<Vector<FI, V>>,
-    out: &mut Array<F>,
+fn matmul_cmma_kernel<FI: Float + CubeElement + LaunchArg<RuntimeArg = FI>, FS: Float + CubeElement + LaunchArg<RuntimeArg = FS>, F: Float + CubeElement + LaunchArg<RuntimeArg = F>, V: Size>(
+    lhs: &[FI],
+    lhs_vec: &[Vector<FI, V>],
+    rhs: &[FI],
+    rhs_vec: &[Vector<FI, V>],
+    out: &mut [F],
     m: usize,
     n: usize,
     k: usize,
@@ -1458,11 +1459,11 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
 
     let a_stride = CMMA_BK + 8;
     let b_stride = bn + 8;
-    let mut sa = SharedMemory::<FS>::new(bm * (CMMA_BK + 8));
-    let mut sb = SharedMemory::<FS>::new(CMMA_BK * (bn + 8));
+    let mut sa = Shared::<[FS]>::new_slice(bm * (CMMA_BK + 8));
+    let mut sb = Shared::<[FS]>::new_slice(CMMA_BK * (bn + 8));
     // Per-plane epilogue scratch: one 16×16 `f32` tile per plane, reused for
     // each fragment in turn (8 planes → 8 KB for 128×128).
-    let mut sp = SharedMemory::<F>::new(planes * 256);
+    let mut sp = Shared::<[F]>::new_slice(planes * 256);
 
     // The accumulators: `wm·wn` 16×16 fragments per plane, live across the
     // whole `k` walk. A flat comptime sequence, indexed by literals and bare
@@ -1514,7 +1515,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
                         let vv = lhs_vec[lhs_vec_base + global_k * m_lines + vec_m];
                         #[unroll]
                         for j in 0usize..comptime!(vw) {
-                            a_pref[t * vw + j] = vv[j];
+                            a_pref[t * vw + j] = vv.extract(j);
                         }
                     } else {
                         #[unroll]
@@ -1563,7 +1564,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
                     let vv = lhs_vec[lhs_vec_base + global_row * k_lines + vec_k];
                     #[unroll]
                     for j in 0usize..comptime!(vw) {
-                        a_pref[t * vw + j] = vv[j];
+                        a_pref[t * vw + j] = vv.extract(j);
                     }
                 } else {
                     #[unroll]
@@ -1614,7 +1615,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
                         let vv = rhs_vec[rhs_vec_base + global_col * k_lines + vec_k];
                         #[unroll]
                         for j in 0usize..comptime!(vw) {
-                            b_pref[t * vw + j] = vv[j];
+                            b_pref[t * vw + j] = vv.extract(j);
                         }
                     } else {
                         #[unroll]
@@ -1663,7 +1664,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
                     let vv = rhs_vec[rhs_vec_base + global_k * n_lines + vec_n];
                     #[unroll]
                     for j in 0usize..comptime!(vw) {
-                        b_pref[t * vw + j] = vv[j];
+                        b_pref[t * vw + j] = vv.extract(j);
                     }
                 } else {
                     #[unroll]
@@ -1830,7 +1831,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
                                 let vv = lhs_vec[lhs_vec_base + global_k * m_lines + vec_m];
                                 #[unroll]
                                 for j in 0usize..comptime!(vw) {
-                                    a_pref[t * vw + j] = vv[j];
+                                    a_pref[t * vw + j] = vv.extract(j);
                                 }
                             } else {
                                 #[unroll]
@@ -1879,7 +1880,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
                             let vv = lhs_vec[lhs_vec_base + global_row * k_lines + vec_k];
                             #[unroll]
                             for j in 0usize..comptime!(vw) {
-                                a_pref[t * vw + j] = vv[j];
+                                a_pref[t * vw + j] = vv.extract(j);
                             }
                         } else {
                             #[unroll]
@@ -1930,7 +1931,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
                                 let vv = rhs_vec[rhs_vec_base + global_col * k_lines + vec_k];
                                 #[unroll]
                                 for j in 0usize..comptime!(vw) {
-                                    b_pref[t * vw + j] = vv[j];
+                                    b_pref[t * vw + j] = vv.extract(j);
                                 }
                             } else {
                                 #[unroll]
@@ -1979,7 +1980,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
                             let vv = rhs_vec[rhs_vec_base + global_k * n_lines + vec_n];
                             #[unroll]
                             for j in 0usize..comptime!(vw) {
-                                b_pref[t * vw + j] = vv[j];
+                                b_pref[t * vw + j] = vv.extract(j);
                             }
                         } else {
                             #[unroll]
@@ -2024,7 +2025,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
                     tile,
                     tile,
                     cmma::MatrixLayout::RowMajor,
-                    &sa.to_slice().slice(
+                    sa.slice(
                         (plane_row0 + i * tile) * a_stride + ks * tile,
                         bm * (CMMA_BK + 8),
                     ),
@@ -2040,7 +2041,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
                     tile,
                     tile,
                     cmma::MatrixLayout::RowMajor,
-                    &sb.to_slice().slice(
+                    sb.slice(
                         ks * tile * b_stride + plane_col0 + j * tile,
                         CMMA_BK * (bn + 8),
                     ),
@@ -2051,74 +2052,74 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
             // CubeCL does not accept as a constant `Sequence` index, so the
             // two grids are spelled out with literals under a static branch.
             if comptime![wm == 4usize] {
-                cmma::execute::<FS, FS, F, F>(
+                cmma::execute::<FS, FS, F, F, cmma::Plane>(
                     a_frags.index(0usize),
                     b_frags.index(0usize),
                     acc.index(0usize),
                     acc.index(0usize),
                 );
-                cmma::execute::<FS, FS, F, F>(
+                cmma::execute::<FS, FS, F, F, cmma::Plane>(
                     a_frags.index(0usize),
                     b_frags.index(1usize),
                     acc.index(1usize),
                     acc.index(1usize),
                 );
-                cmma::execute::<FS, FS, F, F>(
+                cmma::execute::<FS, FS, F, F, cmma::Plane>(
                     a_frags.index(1usize),
                     b_frags.index(0usize),
                     acc.index(2usize),
                     acc.index(2usize),
                 );
-                cmma::execute::<FS, FS, F, F>(
+                cmma::execute::<FS, FS, F, F, cmma::Plane>(
                     a_frags.index(1usize),
                     b_frags.index(1usize),
                     acc.index(3usize),
                     acc.index(3usize),
                 );
-                cmma::execute::<FS, FS, F, F>(
+                cmma::execute::<FS, FS, F, F, cmma::Plane>(
                     a_frags.index(2usize),
                     b_frags.index(0usize),
                     acc.index(4usize),
                     acc.index(4usize),
                 );
-                cmma::execute::<FS, FS, F, F>(
+                cmma::execute::<FS, FS, F, F, cmma::Plane>(
                     a_frags.index(2usize),
                     b_frags.index(1usize),
                     acc.index(5usize),
                     acc.index(5usize),
                 );
-                cmma::execute::<FS, FS, F, F>(
+                cmma::execute::<FS, FS, F, F, cmma::Plane>(
                     a_frags.index(3usize),
                     b_frags.index(0usize),
                     acc.index(6usize),
                     acc.index(6usize),
                 );
-                cmma::execute::<FS, FS, F, F>(
+                cmma::execute::<FS, FS, F, F, cmma::Plane>(
                     a_frags.index(3usize),
                     b_frags.index(1usize),
                     acc.index(7usize),
                     acc.index(7usize),
                 );
             } else {
-                cmma::execute::<FS, FS, F, F>(
+                cmma::execute::<FS, FS, F, F, cmma::Plane>(
                     a_frags.index(0usize),
                     b_frags.index(0usize),
                     acc.index(0usize),
                     acc.index(0usize),
                 );
-                cmma::execute::<FS, FS, F, F>(
+                cmma::execute::<FS, FS, F, F, cmma::Plane>(
                     a_frags.index(0usize),
                     b_frags.index(1usize),
                     acc.index(1usize),
                     acc.index(1usize),
                 );
-                cmma::execute::<FS, FS, F, F>(
+                cmma::execute::<FS, FS, F, F, cmma::Plane>(
                     a_frags.index(1usize),
                     b_frags.index(0usize),
                     acc.index(2usize),
                     acc.index(2usize),
                 );
-                cmma::execute::<FS, FS, F, F>(
+                cmma::execute::<FS, FS, F, F, cmma::Plane>(
                     a_frags.index(1usize),
                     b_frags.index(1usize),
                     acc.index(3usize),
@@ -2139,7 +2140,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
     let out_base = batch * m * n;
     if comptime![wm == 4usize] {
         cmma::store(
-            &mut sp.to_slice_mut().slice_mut(plane_idx * 256, planes * 256),
+            sp.slice_mut(plane_idx * 256, planes * 256),
             acc.index(0usize),
             16u32,
             cmma::MatrixLayout::RowMajor,
@@ -2156,7 +2157,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
         }
         plane_sync_if(plane_sync);
         cmma::store(
-            &mut sp.to_slice_mut().slice_mut(plane_idx * 256, planes * 256),
+            sp.slice_mut(plane_idx * 256, planes * 256),
             acc.index(1usize),
             16u32,
             cmma::MatrixLayout::RowMajor,
@@ -2173,7 +2174,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
         }
         plane_sync_if(plane_sync);
         cmma::store(
-            &mut sp.to_slice_mut().slice_mut(plane_idx * 256, planes * 256),
+            sp.slice_mut(plane_idx * 256, planes * 256),
             acc.index(2usize),
             16u32,
             cmma::MatrixLayout::RowMajor,
@@ -2190,7 +2191,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
         }
         plane_sync_if(plane_sync);
         cmma::store(
-            &mut sp.to_slice_mut().slice_mut(plane_idx * 256, planes * 256),
+            sp.slice_mut(plane_idx * 256, planes * 256),
             acc.index(3usize),
             16u32,
             cmma::MatrixLayout::RowMajor,
@@ -2207,7 +2208,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
         }
         plane_sync_if(plane_sync);
         cmma::store(
-            &mut sp.to_slice_mut().slice_mut(plane_idx * 256, planes * 256),
+            sp.slice_mut(plane_idx * 256, planes * 256),
             acc.index(4usize),
             16u32,
             cmma::MatrixLayout::RowMajor,
@@ -2224,7 +2225,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
         }
         plane_sync_if(plane_sync);
         cmma::store(
-            &mut sp.to_slice_mut().slice_mut(plane_idx * 256, planes * 256),
+            sp.slice_mut(plane_idx * 256, planes * 256),
             acc.index(5usize),
             16u32,
             cmma::MatrixLayout::RowMajor,
@@ -2241,7 +2242,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
         }
         plane_sync_if(plane_sync);
         cmma::store(
-            &mut sp.to_slice_mut().slice_mut(plane_idx * 256, planes * 256),
+            sp.slice_mut(plane_idx * 256, planes * 256),
             acc.index(6usize),
             16u32,
             cmma::MatrixLayout::RowMajor,
@@ -2258,7 +2259,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
         }
         plane_sync_if(plane_sync);
         cmma::store(
-            &mut sp.to_slice_mut().slice_mut(plane_idx * 256, planes * 256),
+            sp.slice_mut(plane_idx * 256, planes * 256),
             acc.index(7usize),
             16u32,
             cmma::MatrixLayout::RowMajor,
@@ -2276,7 +2277,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
         plane_sync_if(plane_sync);
     } else {
         cmma::store(
-            &mut sp.to_slice_mut().slice_mut(plane_idx * 256, planes * 256),
+            sp.slice_mut(plane_idx * 256, planes * 256),
             acc.index(0usize),
             16u32,
             cmma::MatrixLayout::RowMajor,
@@ -2293,7 +2294,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
         }
         plane_sync_if(plane_sync);
         cmma::store(
-            &mut sp.to_slice_mut().slice_mut(plane_idx * 256, planes * 256),
+            sp.slice_mut(plane_idx * 256, planes * 256),
             acc.index(1usize),
             16u32,
             cmma::MatrixLayout::RowMajor,
@@ -2310,7 +2311,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
         }
         plane_sync_if(plane_sync);
         cmma::store(
-            &mut sp.to_slice_mut().slice_mut(plane_idx * 256, planes * 256),
+            sp.slice_mut(plane_idx * 256, planes * 256),
             acc.index(2usize),
             16u32,
             cmma::MatrixLayout::RowMajor,
@@ -2327,7 +2328,7 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
         }
         plane_sync_if(plane_sync);
         cmma::store(
-            &mut sp.to_slice_mut().slice_mut(plane_idx * 256, planes * 256),
+            sp.slice_mut(plane_idx * 256, planes * 256),
             acc.index(3usize),
             16u32,
             cmma::MatrixLayout::RowMajor,
@@ -2361,10 +2362,10 @@ fn matmul_cmma_kernel<FI: Float + CubeElement, FS: Float + CubeElement, F: Float
 /// `rhs` stored `[n, k]` — which is exactly the `dA = G Bᵀ` adjoint that produces
 /// these shapes in the first place.
 #[cube(launch_unchecked)]
-fn matmul_plane_dot_kernel<FS: Float + CubeElement, F: Float + CubeElement, N: Size>(
-    lhs: &Array<Vector<FS, N>>,
-    rhs: &Array<Vector<FS, N>>,
-    out: &mut Array<F>,
+fn matmul_plane_dot_kernel<FS: Float + CubeElement + LaunchArg<RuntimeArg = FS>, F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    lhs: &[Vector<FS, N>],
+    rhs: &[Vector<FS, N>],
+    out: &mut [F],
     m: usize,
     cols: usize,
     k_lines: usize,
@@ -2390,10 +2391,10 @@ fn matmul_plane_dot_kernel<FS: Float + CubeElement, F: Float + CubeElement, N: S
                 * Vector::<F, N>::cast_from(rhs[rhs_base + i]);
         }
     }
-    let mut total = acc[0];
+    let mut total = acc.extract(0usize);
     #[unroll]
     for l in 1..N::value() {
-        total += acc[l];
+        total += acc.extract(l);
     }
     let dot = plane_sum(total);
     if live && lane == 0 {
@@ -2472,19 +2473,19 @@ enum Plan {
 /// The fused fragment type the current precision mode asks for on this device,
 /// if any: a mode other than `F32`, operands stored as `f32`, the fused path
 /// enabled ([`fused_cast_enabled`]) and the device reporting the fragment.
-fn fused_frag_for<R: Runtime, E: FloatElem>(
-    client: &ComputeClient<R>,
+fn fused_frag_for<E: FloatElem>(
+    client: &Client,
     operand: crate::backend::DType,
 ) -> Option<FusedFrag> {
-    if operand != crate::backend::DType::F32 || !fused_cast_enabled::<R>(client) {
+    if operand != crate::backend::DType::F32 || !fused_cast_enabled(client) {
         return None;
     }
     match matmul_precision() {
         MatmulPrecision::F32 => None,
         MatmulPrecision::Bf16 => {
-            cmma_supported::<R, half::bf16, E>(client).then_some(FusedFrag::Bf16)
+            cmma_supported::<half::bf16, E>(client).then_some(FusedFrag::Bf16)
         }
-        MatmulPrecision::F16 => cmma_supported::<R, half::f16, E>(client).then_some(FusedFrag::F16),
+        MatmulPrecision::F16 => cmma_supported::<half::f16, E>(client).then_some(FusedFrag::F16),
     }
 }
 
@@ -2500,7 +2501,7 @@ fn fused_frag_for<R: Runtime, E: FloatElem>(
 /// finding that the fused staging alone was slower (f32 operands double the
 /// tile re-reads) still holds for that one plan; late casting offers both
 /// forms and lets the tuner pick per shape.
-fn fused_cast_enabled<R: Runtime>(client: &ComputeClient<R>) -> bool {
+fn fused_cast_enabled(client: &Client) -> bool {
     static MODE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     match MODE.get_or_init(|| match std::env::var("MAMBA3_CMMA_FUSED_CAST").as_deref() {
         Ok("1") => Some(true),
@@ -2508,7 +2509,7 @@ fn fused_cast_enabled<R: Runtime>(client: &ComputeClient<R>) -> bool {
         _ => None,
     }) {
         Some(on) => *on,
-        None => matches!(R::name(client), "hip" | "cuda"),
+        None => matches!(client.name(), "hip" | "cuda"),
     }
 }
 
@@ -2677,11 +2678,11 @@ const CMMA_CANDIDATES: [(usize, usize); 3] = [(64, 64), (128, 128), (32, 32)];
 /// `Info` is `()` — so on the CUDA backend the `bf16` branch additionally
 /// requires an explicit opt-in, `MAMBA3_CMMA_BF16=1`, and reports unsupported
 /// without it. The `f16` branch is unchanged: a T4 does implement that fragment.
-fn cmma_supported<R: Runtime, ES: FloatElem, E: FloatElem>(client: &ComputeClient<R>) -> bool {
+fn cmma_supported<ES: FloatElem, E: FloatElem>(client: &Client) -> bool {
     use crate::backend::DType;
-    use cubecl::ir::{ElemType, FloatKind, StorageType};
+    use cubecl::ir::{ElemType, FloatKind};
 
-    fn storage(dtype: DType) -> StorageType {
+    fn storage(dtype: DType) -> ElemType {
         match dtype {
             DType::F32 => ElemType::Float(FloatKind::F32).into(),
             DType::F16 => ElemType::Float(FloatKind::F16).into(),
@@ -2711,7 +2712,7 @@ fn cmma_supported<R: Runtime, ES: FloatElem, E: FloatElem>(client: &ComputeClien
     // device is new enough; the tuner and the explicit `Cmma` request then fall
     // back to the register kernels instead of aborting the process at compile
     // time.
-    if ES::DTYPE == DType::BF16 && R::name(client) == "cuda" && !cmma_bf16_opt_in() {
+    if ES::DTYPE == DType::BF16 && client.name() == "cuda" && !cmma_bf16_opt_in() {
         return false;
     }
     true
@@ -2775,7 +2776,7 @@ fn launch_cmma<R: Runtime, FI: FloatElem, FS: FloatElem, E: FloatElem>(
         allow_vec && rhs_contig.is_multiple_of(vw) && rhs_batch_stride.is_multiple_of(vw);
     crate::backend::count_launch();
     unsafe {
-        matmul_cmma_kernel::launch_unchecked::<FI, FS, E, R>(
+        matmul_cmma_kernel::launch_unchecked::<FI, FS, E>(
             lhs.client(),
             CubeCount::Static((row_blocks * col_blocks) as u32, batch as u32, 1),
             CubeDim::new_1d((planes * plane) as u32),
@@ -2802,7 +2803,7 @@ fn launch_cmma<R: Runtime, FI: FloatElem, FS: FloatElem, E: FloatElem>(
             vec_ok_lhs,
             vec_ok_rhs,
             vw,
-            R::name(lhs.client()) != "hip",
+            lhs.client().name() != "hip",
         );
     }
 }
@@ -2828,7 +2829,7 @@ fn launch_matmul<R: Runtime, ES: FloatElem, E: FloatElem>(
     // Input and output vectors share an element count, so the width has to be
     // one the device supports for both element types.
     let line_for = |d: usize| {
-        line_size_for::<R, E>(lhs.client(), d).min(line_size_for::<R, ES>(lhs.client(), d))
+        line_size_for::<E>(lhs.client(), d).min(line_size_for::<ES>(lhs.client(), d))
     };
     match plan {
         Plan::Simple => {
@@ -2839,7 +2840,7 @@ fn launch_matmul<R: Runtime, ES: FloatElem, E: FloatElem>(
             let lanes = batch * m * (n / line);
             let (count, dim) = launch_1d(lhs.client(), lanes, k * line);
             unsafe {
-                matmul_simple_kernel::launch_unchecked::<ES, E, R>(
+                matmul_simple_kernel::launch_unchecked::<ES, E>(
                     lhs.client(),
                     count,
                     dim,
@@ -2862,7 +2863,7 @@ fn launch_matmul<R: Runtime, ES: FloatElem, E: FloatElem>(
             let lanes = batch * row_tiles * n_lines;
             let (count, dim) = launch_1d(lhs.client(), lanes, k * line * ROWS);
             unsafe {
-                matmul_row_tiled_kernel::launch_unchecked::<ES, E, R>(
+                matmul_row_tiled_kernel::launch_unchecked::<ES, E>(
                     lhs.client(),
                     count,
                     dim,
@@ -2890,7 +2891,7 @@ fn launch_matmul<R: Runtime, ES: FloatElem, E: FloatElem>(
             // than derived from an element count.
             crate::backend::count_launch();
             unsafe {
-                matmul_block_tiled_kernel::launch_unchecked::<ES, E, R>(
+                matmul_block_tiled_kernel::launch_unchecked::<ES, E>(
                     lhs.client(),
                     CubeCount::Static((row_blocks * col_blocks) as u32, batch as u32, 1),
                     CubeDim::new_1d(shape.units() as u32),
@@ -2918,7 +2919,7 @@ fn launch_matmul<R: Runtime, ES: FloatElem, E: FloatElem>(
             let col_blocks = n.div_ceil(shape.bn);
             crate::backend::count_launch();
             unsafe {
-                matmul_block_tiled_t_kernel::launch_unchecked::<ES, E, R>(
+                matmul_block_tiled_t_kernel::launch_unchecked::<ES, E>(
                     lhs.client(),
                     CubeCount::Static((row_blocks * col_blocks) as u32, batch as u32, 1),
                     CubeDim::new_1d(shape.units() as u32),
@@ -2949,7 +2950,7 @@ fn launch_matmul<R: Runtime, ES: FloatElem, E: FloatElem>(
             let col_blocks = n.div_ceil(shape.bn);
             crate::backend::count_launch();
             unsafe {
-                matmul_block_tiled_vec_kernel::launch_unchecked::<ES, E, R>(
+                matmul_block_tiled_vec_kernel::launch_unchecked::<ES, E>(
                     lhs.client(),
                     CubeCount::Static((row_blocks * col_blocks) as u32, batch as u32, 1),
                     CubeDim::new_1d(shape.units() as u32),
@@ -3035,7 +3036,7 @@ fn launch_matmul<R: Runtime, ES: FloatElem, E: FloatElem>(
             let count = crate::backend::cube_count_for(batch * m * n * plane, cube_dim.num_elems());
             crate::backend::count_launch();
             unsafe {
-                matmul_plane_dot_kernel::launch_unchecked::<ES, E, R>(
+                matmul_plane_dot_kernel::launch_unchecked::<ES, E>(
                     lhs.client(),
                     count,
                     cube_dim,
@@ -3058,7 +3059,7 @@ fn launch_matmul<R: Runtime, ES: FloatElem, E: FloatElem>(
                 batch as u32,
             );
             unsafe {
-                matmul_tiled_kernel::launch_unchecked::<ES, E, R>(
+                matmul_tiled_kernel::launch_unchecked::<ES, E>(
                     lhs.client(),
                     cube_count,
                     CubeDim::new_2d(TILE as u32, TILE as u32),
@@ -3107,7 +3108,7 @@ fn launch_plan<R: Runtime, ES: FloatElem, E: FloatElem>(
     // so the tuner prices each plan's casts and the mode's numerics do not
     // depend on which plan won. The recursion ends because the cast operands
     // are no longer `f32`.
-    if let Some(frag) = fused_frag_for::<R, E>(lhs.client(), ES::DTYPE)
+    if let Some(frag) = fused_frag_for::<E>(lhs.client(), ES::DTYPE)
         && !matches!(plan, Plan::CmmaFused(..))
     {
         macro_rules! rounded {
@@ -3339,7 +3340,7 @@ fn tuned_plan<R: Runtime, ES: FloatElem, E: FloatElem>(
     lhs_t: bool,
     rhs_t: bool,
 ) -> Plan {
-    let fused = fused_frag_for::<R, E>(lhs.client(), ES::DTYPE);
+    let fused = fused_frag_for::<E>(lhs.client(), ES::DTYPE);
     let key = (
         batch,
         m,
@@ -3388,7 +3389,7 @@ fn tuned_plan<R: Runtime, ES: FloatElem, E: FloatElem>(
     // fill it, and the scan's 64-row products may still prefer a register
     // kernel — and `MAMBA3_TUNE_CHECK` verifies it against the simple kernel
     // reading the same operands before it is allowed to win.
-    if cmma_supported::<R, ES, E>(lhs.client()) {
+    if cmma_supported::<ES, E>(lhs.client()) {
         for (bm, bn) in CMMA_CANDIDATES {
             candidates.push(Plan::Cmma(bm, bn, lhs_t, rhs_t));
         }
@@ -3699,7 +3700,7 @@ fn tuned_plan<R: Runtime, ES: FloatElem, E: FloatElem>(
 mod tune_disk {
     use super::{BLOCK_CANDIDATES, BlockShape, CMMA_CANDIDATES, FusedFrag, Plan, TuneKey};
     use crate::backend::DType;
-    use cubecl::prelude::{ComputeClient, Runtime};
+    use cubecl::prelude::Client;
     use std::collections::HashMap;
     use std::io::Write;
     use std::sync::{Mutex, OnceLock};
@@ -3729,11 +3730,11 @@ mod tune_disk {
         )))
     }
 
-    fn device_tag<R: Runtime>(client: &ComputeClient<R>) -> String {
+    fn device_tag(client: &Client) -> String {
         let hw = &client.properties().hardware;
         format!(
             "{}/p{}-{}/b{}",
-            R::name(client),
+            client.name(),
             hw.plane_size_min,
             hw.plane_size_max,
             hw.max_bindings
@@ -3748,7 +3749,7 @@ mod tune_disk {
         }
     }
 
-    fn key_string<R: Runtime>(client: &ComputeClient<R>, key: &TuneKey) -> String {
+    fn key_string(client: &Client, key: &TuneKey) -> String {
         let (batch, m, n, k, lhs_t, rhs_t, es, e, frag) = *key;
         // The fused code is appended only when set, so entries written before
         // it existed keep matching.
@@ -3875,12 +3876,12 @@ mod tune_disk {
         })
     }
 
-    pub(super) fn lookup<R: Runtime>(client: &ComputeClient<R>, key: &TuneKey) -> Option<Plan> {
+    pub(super) fn lookup(client: &Client, key: &TuneKey) -> Option<Plan> {
         path()?;
         table().lock().ok()?.get(&key_string(client, key)).copied()
     }
 
-    pub(super) fn record<R: Runtime>(client: &ComputeClient<R>, key: &TuneKey, plan: Plan) {
+    pub(super) fn record(client: &Client, key: &TuneKey, plan: Plan) {
         let Some(path) = path() else {
             return;
         };
@@ -3996,7 +3997,7 @@ pub fn matmul_3d_t<R: Runtime, E: FloatElem>(
         // Unless the device rounds inside the matrix-core kernel instead
         // (`CmmaFused`, see `fused_cast_enabled`): then the `f32` operands go
         // straight to the tuner, which offers the fused plans.
-        if fused_frag_for::<R, E>(lhs.client(), E::DTYPE).is_none() {
+        if fused_frag_for::<E>(lhs.client(), E::DTYPE).is_none() {
             match mode {
                 MatmulPrecision::Bf16 => staged!(half::bf16),
                 MatmulPrecision::F16 => staged!(half::f16),
@@ -4053,8 +4054,8 @@ fn split_k_small_slice() -> usize {
 /// tiles walking a few thousand rows ran at a quarter of what the same kernels
 /// reach on a wide output (RDNA3.5 iGPU, `128 x 128` over 2,000 to 4,000 rows).
 #[allow(clippy::too_many_arguments)]
-fn split_k_factor<R: Runtime>(
-    client: &ComputeClient<R>,
+fn split_k_factor(
+    client: &Client,
     batch: usize,
     m: usize,
     n: usize,
@@ -4176,11 +4177,11 @@ fn matmul_3d_inner<R: Runtime, ES: FloatElem, E: FloatElem>(
         }
         MatmulKernel::BlockTiled if n.is_multiple_of(BLOCK_TALL.tn) => Plan::Block(BLOCK_TALL),
         MatmulKernel::BlockTiled => Plan::RowTiled,
-        MatmulKernel::Cmma if cmma_supported::<R, ES, E>(lhs.client()) => {
+        MatmulKernel::Cmma if cmma_supported::<ES, E>(lhs.client()) => {
             Plan::Cmma(CMMA_CANDIDATES[0].0, CMMA_CANDIDATES[0].1, lhs_t, rhs_t)
         }
         MatmulKernel::Cmma
-            if let Some(frag) = fused_frag_for::<R, E>(lhs.client(), ES::DTYPE) =>
+            if let Some(frag) = fused_frag_for::<E>(lhs.client(), ES::DTYPE) =>
         {
             Plan::CmmaFused(CMMA_CANDIDATES[0].0, CMMA_CANDIDATES[0].1, lhs_t, rhs_t, frag)
         }

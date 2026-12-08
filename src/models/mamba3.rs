@@ -13,7 +13,7 @@
 //! feeds the rotational state transition. The scan runs, the output is gated by
 //! `silu(z)`, and one more projection returns to the residual stream.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::{Device, FloatElem};

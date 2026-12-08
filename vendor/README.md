@@ -1,6 +1,6 @@
 # Vendored crates
 
-`cubecl-cpp` is crates.io `cubecl-cpp 0.10.0` with one fix, applied through
+`cubecl-cpp` is crates.io `cubecl-cpp 0.11.4` with one fix, applied through
 `[patch.crates-io]` in the workspace `Cargo.toml`:
 
 - `src/hip/mma/wmma_intrinsics_compiler.rs`: the wave32 WMMA accumulator load

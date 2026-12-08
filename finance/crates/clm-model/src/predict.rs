@@ -3,7 +3,7 @@
 use mamba3::autograd::Var;
 use mamba3::autograd::grad_mode::with_no_grad;
 use mamba3::backend::{Device, FloatElem};
-use mamba3::cubecl::prelude::Runtime;
+use mamba3::backends::Runtime;
 use mamba3::error::Result;
 use mamba3::tensor::Tensor;
 use serde::{Deserialize, Serialize};

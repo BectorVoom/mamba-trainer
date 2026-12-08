@@ -43,9 +43,9 @@
 //! impl<F: Float + CubeElement> GameLogic<F> for Echo {
 //!     fn reset(
 //!         env: u32,
-//!         ints: &mut Array<u32>,
-//!         _floats: &mut Array<F>,
-//!         obs: &mut Array<F>,
+//!         ints: &mut [u32],
+//!         _floats: &mut [F],
+//!         obs: &mut [F],
 //!         seed_lo: u32,
 //!         seed_hi: u32,
 //!         #[comptime] spec: GameSpec,
@@ -61,9 +61,9 @@
 //!     fn transition(
 //!         env: u32,
 //!         action: u32,
-//!         ints: &mut Array<u32>,
-//!         floats: &mut Array<F>,
-//!         obs: &mut Array<F>,
+//!         ints: &mut [u32],
+//!         floats: &mut [F],
+//!         obs: &mut [F],
 //!         seed_lo: u32,
 //!         seed_hi: u32,
 //!         #[comptime] spec: GameSpec,
@@ -79,8 +79,8 @@
 //!     fn legal(
 //!         _env: u32,
 //!         action: u32,
-//!         _ints: &Array<u32>,
-//!         _floats: &Array<F>,
+//!         _ints: &[u32],
+//!         _floats: &[F],
 //!         #[comptime] spec: GameSpec,
 //!     ) -> bool {
 //!         action < spec.action_dim as u32
@@ -99,6 +99,7 @@
 use core::marker::PhantomData;
 
 use cubecl::prelude::*;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::{Device, FloatElem, launch_1d};
 use crate::error::{Error, Result};
@@ -219,9 +220,9 @@ pub trait GameLogic<F: Float + CubeElement>: Send + Sync + 'static {
     /// observation.
     fn reset(
         env: u32,
-        ints: &mut Array<u32>,
-        floats: &mut Array<F>,
-        obs: &mut Array<F>,
+        ints: &mut [u32],
+        floats: &mut [F],
+        obs: &mut [F],
         seed_lo: u32,
         seed_hi: u32,
         #[comptime] spec: GameSpec,
@@ -235,9 +236,9 @@ pub trait GameLogic<F: Float + CubeElement>: Send + Sync + 'static {
     fn transition(
         env: u32,
         action: u32,
-        ints: &mut Array<u32>,
-        floats: &mut Array<F>,
-        obs: &mut Array<F>,
+        ints: &mut [u32],
+        floats: &mut [F],
+        obs: &mut [F],
         seed_lo: u32,
         seed_hi: u32,
         #[comptime] spec: GameSpec,
@@ -252,13 +253,8 @@ pub trait GameLogic<F: Float + CubeElement>: Send + Sync + 'static {
     /// must leave at least one action legal; a row with none is refused when the
     /// window becomes a batch. (Required rather than defaulted: `#[cube]` traits
     /// do not carry default bodies into their generated expansions.)
-    fn legal(
-        env: u32,
-        action: u32,
-        ints: &Array<u32>,
-        floats: &Array<F>,
-        #[comptime] spec: GameSpec,
-    ) -> bool;
+    fn legal(env: u32, action: u32, ints: &[u32], floats: &[F], #[comptime] spec: GameSpec)
+    -> bool;
 }
 
 // ---------------------------------------------------------------------------
@@ -266,10 +262,10 @@ pub trait GameLogic<F: Float + CubeElement>: Send + Sync + 'static {
 // ---------------------------------------------------------------------------
 
 #[cube(launch_unchecked)]
-fn game_reset_kernel<F: Float + CubeElement, G: GameLogic<F>>(
-    ints: &mut Array<u32>,
-    floats: &mut Array<F>,
-    obs: &mut Array<F>,
+fn game_reset_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, G: GameLogic<F>>(
+    ints: &mut [u32],
+    floats: &mut [F],
+    obs: &mut [F],
     envs: usize,
     seed_lo: u32,
     seed_hi: u32,
@@ -289,13 +285,13 @@ fn game_reset_kernel<F: Float + CubeElement, G: GameLogic<F>>(
 }
 
 #[cube(launch_unchecked)]
-fn game_step_kernel<F: Float + CubeElement, G: GameLogic<F>>(
-    actions: &Array<u32>,
-    ints: &mut Array<u32>,
-    floats: &mut Array<F>,
-    obs: &mut Array<F>,
-    reward: &mut Array<F>,
-    done: &mut Array<F>,
+fn game_step_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, G: GameLogic<F>>(
+    actions: &[u32],
+    ints: &mut [u32],
+    floats: &mut [F],
+    obs: &mut [F],
+    reward: &mut [F],
+    done: &mut [F],
     envs: usize,
     seed_lo: u32,
     seed_hi: u32,
@@ -318,10 +314,10 @@ fn game_step_kernel<F: Float + CubeElement, G: GameLogic<F>>(
 }
 
 #[cube(launch_unchecked)]
-fn game_mask_kernel<F: Float + CubeElement, G: GameLogic<F>>(
-    ints: &Array<u32>,
-    floats: &Array<F>,
-    mask: &mut Array<F>,
+fn game_mask_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, G: GameLogic<F>>(
+    ints: &[u32],
+    floats: &[F],
+    mask: &mut [F],
     envs: usize,
     #[comptime] spec: GameSpec,
 ) {
@@ -447,7 +443,7 @@ impl<R: Runtime, E: FloatElem, G: GameLogic<E>> GameWorld<R, E, G> {
         let seed = self.next_seed();
         let (count, dim) = launch_1d(self.device.client(), self.envs, self.spec.obs_dim);
         unsafe {
-            game_step_kernel::launch_unchecked::<E, G, R>(
+            game_step_kernel::launch_unchecked::<E, G>(
                 self.device.client(),
                 count,
                 dim,
@@ -487,7 +483,7 @@ impl<R: Runtime, E: FloatElem, G: GameLogic<E>> VecEnv<R, E> for GameWorld<R, E,
         let seed = self.next_seed();
         let (count, dim) = launch_1d(self.device.client(), self.envs, self.spec.obs_dim);
         unsafe {
-            game_reset_kernel::launch_unchecked::<E, G, R>(
+            game_reset_kernel::launch_unchecked::<E, G>(
                 self.device.client(),
                 count,
                 dim,
@@ -538,7 +534,7 @@ impl<R: Runtime, E: FloatElem, G: GameLogic<E>> VecEnv<R, E> for GameWorld<R, E,
         let mask = Tensor::<R, E>::empty(vec![self.envs, self.spec.action_dim], &self.device);
         let (count, dim) = launch_1d(self.device.client(), self.envs, self.spec.action_dim);
         unsafe {
-            game_mask_kernel::launch_unchecked::<E, G, R>(
+            game_mask_kernel::launch_unchecked::<E, G>(
                 self.device.client(),
                 count,
                 dim,

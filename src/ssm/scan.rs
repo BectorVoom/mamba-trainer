@@ -44,7 +44,7 @@
 //! the final position (there is no `t+1` yet), the scan's own boundary value *is*
 //! `h`, so training and incremental decoding agree exactly.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::{Var, cat};
 use crate::backend::FloatElem;
@@ -134,7 +134,7 @@ pub fn set_fused_scan(mode: Option<bool>) {
     );
 }
 
-fn fused_scan_enabled<R: Runtime>(client: &cubecl::prelude::ComputeClient<R>) -> bool {
+fn fused_scan_enabled(client: &cubecl::prelude::Client) -> bool {
     use core::sync::atomic::Ordering;
     static ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     match FUSED_SCAN.load(Ordering::Relaxed) {

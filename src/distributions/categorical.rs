@@ -29,6 +29,7 @@
 // module and there is no way to document it.
 #![allow(missing_docs)]
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::autograd::Var;
@@ -47,14 +48,14 @@ use super::{Distribution, Support};
 /// Both a greedy choice and a stable exponential need it, and it costs one pass
 /// either way.
 #[cube]
-fn row_max<E: Float + CubeElement>(
-    logits: &Array<E>,
+fn row_max<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    logits: &[E],
     base: usize,
     classes: u32,
     scale: f32,
 ) -> f32 {
     let mut top = f32::cast_from(logits[base]) * scale;
-    let mut i: u32 = 1;
+    let mut i = 1u32;
     while i < classes {
         let v = f32::cast_from(logits[base + i as usize]) * scale;
         let mut next = top;
@@ -69,15 +70,15 @@ fn row_max<E: Float + CubeElement>(
 
 /// `Σ exp(lᵢ·scale − top)` over a row.
 #[cube]
-fn row_sumexp<E: Float + CubeElement>(
-    logits: &Array<E>,
+fn row_sumexp<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    logits: &[E],
     base: usize,
     classes: u32,
     scale: f32,
     top: f32,
 ) -> f32 {
-    let mut total: f32 = 0.0;
-    let mut i: u32 = 0;
+    let mut total = 0.0f32;
+    let mut i = 0u32;
     while i < classes {
         total += f32::exp(f32::cast_from(logits[base + i as usize]) * scale - top);
         i += 1u32;
@@ -100,10 +101,10 @@ fn row_sumexp<E: Float + CubeElement>(
 /// which *is* the index of the first one that does. No early exit, so every unit in
 /// a cube walks the same trip count and a warp does not diverge.
 #[cube(launch_unchecked)]
-fn categorical_sample_kernel<E: Float + CubeElement>(
-    logits: &Array<E>,
-    actions: &mut Array<u32>,
-    logprobs: &mut Array<E>,
+fn categorical_sample_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    logits: &[E],
+    actions: &mut [u32],
+    logprobs: &mut [E],
     rows: u32,
     param_rows: u32,
     classes: u32,
@@ -124,7 +125,7 @@ fn categorical_sample_kernel<E: Float + CubeElement>(
         let top = row_max::<E>(logits, base, classes, inv_temperature);
         let total = row_sumexp::<E>(logits, base, classes, inv_temperature, top);
 
-        let mut chosen: u32 = 0;
+        let mut chosen = 0u32;
         if comptime!(stochastic) {
             let index = offset_lo + row as u32;
             let mut hi = offset_hi;
@@ -135,8 +136,8 @@ fn categorical_sample_kernel<E: Float + CubeElement>(
             // Scale the target by the normaliser rather than dividing every weight
             // by it: one multiply instead of `k` divides.
             let target = u * total;
-            let mut acc: f32 = 0.0;
-            let mut i: u32 = 0;
+            let mut acc = 0.0f32;
+            let mut i = 0u32;
             while i < classes {
                 acc += f32::exp(f32::cast_from(logits[base + i as usize]) * inv_temperature - top);
                 let mut next = chosen;
@@ -154,8 +155,8 @@ fn categorical_sample_kernel<E: Float + CubeElement>(
             }
             chosen = clamped;
         } else {
-            let mut best: u32 = 0;
-            let mut i: u32 = 1;
+            let mut best = 0u32;
+            let mut i = 1u32;
             while i < classes {
                 let mut next = best;
                 if f32::cast_from(logits[base + i as usize]) * inv_temperature
@@ -185,10 +186,10 @@ fn categorical_sample_kernel<E: Float + CubeElement>(
 
 /// `log softmax(l)_a` for one action per row.
 #[cube(launch_unchecked)]
-fn categorical_log_prob_kernel<E: Float + CubeElement>(
-    logits: &Array<E>,
-    actions: &Array<u32>,
-    out: &mut Array<E>,
+fn categorical_log_prob_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    logits: &[E],
+    actions: &[u32],
+    out: &mut [E],
     rows: u32,
     classes: u32,
 ) {
@@ -212,9 +213,9 @@ fn categorical_log_prob_kernel<E: Float + CubeElement>(
 /// `0` too rather than `0 * -inf = NaN`. The test is on `p`, not on the logit
 /// being `-inf`: an infinity literal does not compile on WGSL.
 #[cube(launch_unchecked)]
-fn categorical_entropy_kernel<E: Float + CubeElement>(
-    logits: &Array<E>,
-    out: &mut Array<E>,
+fn categorical_entropy_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    logits: &[E],
+    out: &mut [E],
     rows: u32,
     classes: u32,
 ) {
@@ -224,8 +225,8 @@ fn categorical_entropy_kernel<E: Float + CubeElement>(
         let top = row_max::<E>(logits, base, classes, 1.0f32);
         let total = row_sumexp::<E>(logits, base, classes, 1.0f32, top);
         let lse = top + f32::ln(total);
-        let mut acc: f32 = 0.0;
-        let mut i: u32 = 0;
+        let mut acc = 0.0f32;
+        let mut i = 0u32;
         while i < classes {
             let shifted = f32::cast_from(logits[base + i as usize]) - lse;
             let p = f32::exp(shifted);
@@ -247,11 +248,11 @@ fn categorical_entropy_kernel<E: Float + CubeElement>(
 /// `−g·pᵢ(lᵢ − lse + H)`. All three want the row's normaliser, so all three are the
 /// same two passes with a different third.
 #[cube(launch_unchecked)]
-fn categorical_rowgrad_kernel<E: Float + CubeElement>(
-    logits: &Array<E>,
-    actions: &Array<u32>,
-    upstream: &Array<E>,
-    out: &mut Array<E>,
+fn categorical_rowgrad_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    logits: &[E],
+    actions: &[u32],
+    upstream: &[E],
+    out: &mut [E],
     rows: u32,
     classes: u32,
     #[comptime] which: u32,
@@ -264,7 +265,7 @@ fn categorical_rowgrad_kernel<E: Float + CubeElement>(
         let lse = top + f32::ln(total);
 
         if comptime!(which == 0) {
-            let mut i: u32 = 0;
+            let mut i = 0u32;
             while i < classes {
                 out[base + i as usize] =
                     E::cast_from(f32::exp(f32::cast_from(logits[base + i as usize]) - lse));
@@ -273,10 +274,10 @@ fn categorical_rowgrad_kernel<E: Float + CubeElement>(
         } else if comptime!(which == 1) {
             let g = f32::cast_from(upstream[row]);
             let a = actions[row];
-            let mut i: u32 = 0;
+            let mut i = 0u32;
             while i < classes {
                 let p = f32::exp(f32::cast_from(logits[base + i as usize]) - lse);
-                let mut hit: f32 = 0.0;
+                let mut hit = 0.0f32;
                 if i == a {
                     hit = 1.0f32;
                 }
@@ -289,8 +290,8 @@ fn categorical_rowgrad_kernel<E: Float + CubeElement>(
             // already produced it. Both passes zero a term whose probability is
             // exactly `0` (see `categorical_entropy_kernel`), which is what a masked
             // action must contribute, and which `0 * -inf` would not be.
-            let mut entropy: f32 = 0.0;
-            let mut i: u32 = 0;
+            let mut entropy = 0.0f32;
+            let mut i = 0u32;
             while i < classes {
                 let shifted = f32::cast_from(logits[base + i as usize]) - lse;
                 let p = f32::exp(shifted);
@@ -302,7 +303,7 @@ fn categorical_rowgrad_kernel<E: Float + CubeElement>(
                 i += 1u32;
             }
             let g = f32::cast_from(upstream[row]);
-            let mut j: u32 = 0;
+            let mut j = 0u32;
             while j < classes {
                 let shifted = f32::cast_from(logits[base + j as usize]) - lse;
                 let p = f32::exp(shifted);
@@ -432,7 +433,7 @@ impl<R: Runtime, E: FloatElem> Categorical<R, E> {
         };
         let (count, dim) = launch_1d(logits.client(), rows, self.classes * 3);
         unsafe {
-            categorical_rowgrad_kernel::launch_unchecked::<E, R>(
+            categorical_rowgrad_kernel::launch_unchecked::<E>(
                 logits.client(),
                 count,
                 dim,
@@ -513,7 +514,7 @@ impl<R: Runtime, E: FloatElem> Categorical<R, E> {
         let inv_temperature = if greedy { 1.0 } else { 1.0 / temperature };
         let (count, dim) = launch_1d(logits.client(), rows, self.classes * 3);
         unsafe {
-            categorical_sample_kernel::launch_unchecked::<E, R>(
+            categorical_sample_kernel::launch_unchecked::<E>(
                 logits.client(),
                 count,
                 dim,
@@ -558,7 +559,7 @@ impl<R: Runtime, E: FloatElem> Categorical<R, E> {
         if rows > 0 {
             let (count, dim) = launch_1d(logits.client(), rows, self.classes * 2);
             unsafe {
-                categorical_log_prob_kernel::launch_unchecked::<E, R>(
+                categorical_log_prob_kernel::launch_unchecked::<E>(
                     logits.client(),
                     count,
                     dim,
@@ -649,7 +650,7 @@ impl<R: Runtime, E: FloatElem> Distribution<R, E> for Categorical<R, E> {
         if rows > 0 {
             let (count, dim) = launch_1d(logits.client(), rows, self.classes * 3);
             unsafe {
-                categorical_entropy_kernel::launch_unchecked::<E, R>(
+                categorical_entropy_kernel::launch_unchecked::<E>(
                     logits.client(),
                     count,
                     dim,

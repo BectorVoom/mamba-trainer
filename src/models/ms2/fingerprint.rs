@@ -15,7 +15,7 @@
 //! (a later integration task wires the loss weight `lambda_fp`, default 0 =
 //! off, the `pool` input from the encoder and the sidecar in the driver).
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 use serde::Deserialize;
 
 use crate::autograd::Var;

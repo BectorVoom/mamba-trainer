@@ -111,7 +111,7 @@
 //! and a *differentiable* Cholesky is not something [`crate::autograd`] has — a
 //! version whose parameters could not be trained would be worse than none.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 pub mod categorical;
 pub mod combinator;

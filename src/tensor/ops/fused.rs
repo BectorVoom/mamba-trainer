@@ -6,6 +6,7 @@
 //! parameter is eleven launches of pure overhead. Fusing pays exactly where the
 //! tensors are small and the op chain is long, which is the optimizer.
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d, line_size_for};
@@ -18,13 +19,13 @@ use crate::tensor::shape::{MAX_RANK, Shape};
 ///
 /// `m` and `v` are updated in place; the new parameter value goes to `out`.
 #[cube(launch_unchecked)]
-fn adamw_kernel<F: Float + CubeElement, N: Size>(
-    param: &Array<Vector<F, N>>,
-    grad: &Array<Vector<F, N>>,
-    m: &mut Array<Vector<F, N>>,
-    v: &mut Array<Vector<F, N>>,
-    out: &mut Array<Vector<F, N>>,
-    scale: &Array<F>,
+fn adamw_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    param: &[Vector<F, N>],
+    grad: &[Vector<F, N>],
+    m: &mut [Vector<F, N>],
+    v: &mut [Vector<F, N>],
+    out: &mut [Vector<F, N>],
+    scale: &[F],
     beta1: F,
     beta2: F,
     one_minus_beta1: F,
@@ -132,42 +133,42 @@ fn adamw_param_next<F: Float>(p: F, m_hat: F, v_hat: F, eps: F, lr: F, decay: F)
 /// and the step runs after the backward pass has consumed the graph).
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn adamw_multi_kernel<F: Float + CubeElement>(
-    p0: &mut Array<F>,
-    g0: &Array<F>,
-    m0: &mut Array<F>,
-    v0: &mut Array<F>,
-    p1: &mut Array<F>,
-    g1: &Array<F>,
-    m1: &mut Array<F>,
-    v1: &mut Array<F>,
-    p2: &mut Array<F>,
-    g2: &Array<F>,
-    m2: &mut Array<F>,
-    v2: &mut Array<F>,
-    p3: &mut Array<F>,
-    g3: &Array<F>,
-    m3: &mut Array<F>,
-    v3: &mut Array<F>,
-    p4: &mut Array<F>,
-    g4: &Array<F>,
-    m4: &mut Array<F>,
-    v4: &mut Array<F>,
-    p5: &mut Array<F>,
-    g5: &Array<F>,
-    m5: &mut Array<F>,
-    v5: &mut Array<F>,
-    p6: &mut Array<F>,
-    g6: &Array<F>,
-    m6: &mut Array<F>,
-    v6: &mut Array<F>,
-    p7: &mut Array<F>,
-    g7: &Array<F>,
-    m7: &mut Array<F>,
-    v7: &mut Array<F>,
-    lens: &Array<u32>,
-    decay: &Array<F>,
-    scale: &Array<F>,
+fn adamw_multi_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    p0: &mut [F],
+    g0: &[F],
+    m0: &mut [F],
+    v0: &mut [F],
+    p1: &mut [F],
+    g1: &[F],
+    m1: &mut [F],
+    v1: &mut [F],
+    p2: &mut [F],
+    g2: &[F],
+    m2: &mut [F],
+    v2: &mut [F],
+    p3: &mut [F],
+    g3: &[F],
+    m3: &mut [F],
+    v3: &mut [F],
+    p4: &mut [F],
+    g4: &[F],
+    m4: &mut [F],
+    v4: &mut [F],
+    p5: &mut [F],
+    g5: &[F],
+    m5: &mut [F],
+    v5: &mut [F],
+    p6: &mut [F],
+    g6: &[F],
+    m6: &mut [F],
+    v6: &mut [F],
+    p7: &mut [F],
+    g7: &[F],
+    m7: &mut [F],
+    v7: &mut [F],
+    lens: &[u32],
+    decay: &[F],
+    scale: &[F],
     lr: F,
     beta1: F,
     beta2: F,
@@ -307,18 +308,18 @@ fn adamw_multi_kernel<F: Float + CubeElement>(
 /// buffers); same arithmetic, same in-place update.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn adamw_multi_narrow_kernel<F: Float + CubeElement>(
-    p0: &mut Array<F>,
-    g0: &Array<F>,
-    m0: &mut Array<F>,
-    v0: &mut Array<F>,
-    p1: &mut Array<F>,
-    g1: &Array<F>,
-    m1: &mut Array<F>,
-    v1: &mut Array<F>,
-    lens: &Array<u32>,
-    decay: &Array<F>,
-    scale: &Array<F>,
+fn adamw_multi_narrow_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    p0: &mut [F],
+    g0: &[F],
+    m0: &mut [F],
+    v0: &mut [F],
+    p1: &mut [F],
+    g1: &[F],
+    m1: &mut [F],
+    v1: &mut [F],
+    lens: &[u32],
+    decay: &[F],
+    scale: &[F],
     lr: F,
     beta1: F,
     beta2: F,
@@ -499,8 +500,8 @@ fn adamw_step_multi_impl<R: Runtime, E: FloatElem>(
     // flag is simply another entry.
     let lens_h = crate::backend::optimizer_table_handle(&device, &lens);
     let decay_h = crate::backend::float_meta_handle::<R, E>(&device, &decays);
-    let lens_arg = || unsafe { ArrayArg::from_raw_parts(lens_h.clone(), width) };
-    let decay_arg = || unsafe { ArrayArg::from_raw_parts(decay_h.clone(), width) };
+    let lens_arg = || unsafe { BufferArg::from_raw_parts(lens_h.clone(), width) };
+    let decay_arg = || unsafe { BufferArg::from_raw_parts(decay_h.clone(), width) };
     let p: Vec<&Tensor<R, E>> = slots
         .iter()
         .map(|s| s.param)
@@ -533,7 +534,7 @@ fn adamw_step_multi_impl<R: Runtime, E: FloatElem>(
     let eps = E::from_scalar(step.eps);
     unsafe {
         if width == ADAMW_MULTI_SLOTS {
-            adamw_multi_kernel::launch_unchecked::<E, R>(
+            adamw_multi_kernel::launch_unchecked::<E>(
                 slots[0].param.client(),
                 count,
                 dim,
@@ -583,7 +584,7 @@ fn adamw_step_multi_impl<R: Runtime, E: FloatElem>(
                 max_len,
             );
         } else {
-            adamw_multi_narrow_kernel::launch_unchecked::<E, R>(
+            adamw_multi_narrow_kernel::launch_unchecked::<E>(
                 slots[0].param.client(),
                 count,
                 dim,
@@ -638,10 +639,10 @@ pub fn adamw_step<R: Runtime, E: FloatElem>(
     if n == 0 {
         return out;
     }
-    let line = line_size_for::<R, E>(param.client(), n);
+    let line = line_size_for::<E>(param.client(), n);
     let (count, dim) = launch_1d(param.client(), n / line, line);
     unsafe {
-        adamw_kernel::launch_unchecked::<E, R>(
+        adamw_kernel::launch_unchecked::<E>(
             param.client(),
             count,
             dim,
@@ -668,10 +669,10 @@ pub fn adamw_step<R: Runtime, E: FloatElem>(
 
 /// One exponential-moving-average step: `ema + c · (param − ema)`, `c = 1 − decay`.
 #[cube(launch_unchecked)]
-fn ema_kernel<F: Float + CubeElement, N: Size>(
-    ema: &Array<Vector<F, N>>,
-    param: &Array<Vector<F, N>>,
-    out: &mut Array<Vector<F, N>>,
+fn ema_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    ema: &[Vector<F, N>],
+    param: &[Vector<F, N>],
+    out: &mut [Vector<F, N>],
     one_minus_decay: F,
 ) {
     if ABSOLUTE_POS < out.len() {
@@ -703,10 +704,10 @@ pub fn ema_step<R: Runtime, E: FloatElem>(
     if n == 0 {
         return Ok(out);
     }
-    let line = line_size_for::<R, E>(ema.client(), n);
+    let line = line_size_for::<E>(ema.client(), n);
     let (count, dim) = launch_1d(ema.client(), n / line, line);
     unsafe {
-        ema_kernel::launch_unchecked::<E, R>(
+        ema_kernel::launch_unchecked::<E>(
             ema.client(),
             count,
             dim,
@@ -736,12 +737,12 @@ pub fn ema_step<R: Runtime, E: FloatElem>(
 /// The reciprocal scale is written out alongside `y` because the backward pass needs
 /// it and recomputing it there would mean a second reduction over the same row.
 #[cube(launch_unchecked)]
-fn rms_norm_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    bias: &Array<Vector<F, N>>,
-    weight: &Array<Vector<F, N>>,
-    output: &mut Array<Vector<F, N>>,
-    rscale: &mut Array<F>,
+fn rms_norm_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    bias: &[Vector<F, N>],
+    weight: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
+    rscale: &mut [F],
     eps: F,
     inv_dim: F,
     dim_lines: usize,
@@ -769,10 +770,10 @@ fn rms_norm_kernel<F: Float + CubeElement, N: Size>(
             };
             squares += v * v;
         }
-        let mut total = squares[0];
+        let mut total = squares.extract(0usize);
         #[unroll]
         for lane in 1..N::value() {
-            total += squares[lane];
+            total += squares.extract(lane);
         }
 
         let scale = F::new(1.0_f32) / (total * inv_dim + eps).sqrt();
@@ -807,8 +808,8 @@ const ROW_PLANES: usize = 4;
 ///
 /// `ABSOLUTE_POS / PLANE_DIM` is the row, which stays correct however the launcher
 /// folds the grid, so the cube count can go through the usual helper.
-fn plane_per_row<R: Runtime>(
-    client: &ComputeClient<R>,
+fn plane_per_row(
+    client: &Client,
     rows: usize,
 ) -> Option<(CubeCount, CubeDim)> {
     let plane = client.properties().hardware.plane_size_max as usize;
@@ -825,8 +826,8 @@ fn plane_per_row<R: Runtime>(
 /// plane: such a row gets a power-of-two segment of lanes (`seg_bits`, 0 for a
 /// whole plane) — the Mamba-3 B/C norm has 8-vector rows, and a 64-lane plane per
 /// row left seven lanes in eight idle.
-pub(crate) fn plane_segments_per_row<R: Runtime>(
-    client: &ComputeClient<R>,
+pub(crate) fn plane_segments_per_row(
+    client: &Client,
     rows: usize,
     row_lines: usize,
 ) -> Option<(CubeCount, CubeDim, u32)> {
@@ -863,12 +864,12 @@ pub(crate) fn plane_segments_per_row<R: Runtime>(
 /// reduction itself is reached by every lane, which is what a plane operation
 /// requires.
 #[cube(launch_unchecked)]
-fn rms_norm_plane_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    bias: &Array<Vector<F, N>>,
-    weight: &Array<Vector<F, N>>,
-    output: &mut Array<Vector<F, N>>,
-    rscale: &mut Array<F>,
+fn rms_norm_plane_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    bias: &[Vector<F, N>],
+    weight: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
+    rscale: &mut [F],
     eps: F,
     inv_dim: F,
     dim_lines: usize,
@@ -907,10 +908,10 @@ fn rms_norm_plane_kernel<F: Float + CubeElement, N: Size>(
             squares += v * v;
         }
     }
-    let mut total = squares[0];
+    let mut total = squares.extract(0usize);
     #[unroll]
     for l in 1..N::value() {
-        total += squares[l];
+        total += squares.extract(l);
     }
     let mut row_total = total;
     if comptime!(seg_bits == 0) {
@@ -947,14 +948,14 @@ fn rms_norm_plane_kernel<F: Float + CubeElement, N: Size>(
 
 /// [`rms_norm_backward_kernel`] with one plane per row, for the reason above.
 #[cube(launch_unchecked)]
-fn rms_norm_backward_plane_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    input: &Array<Vector<F, N>>,
-    bias: &Array<Vector<F, N>>,
-    weight: &Array<Vector<F, N>>,
-    rscale: &Array<F>,
-    dx: &mut Array<Vector<F, N>>,
-    dw_partial: &mut Array<Vector<F, N>>,
+fn rms_norm_backward_plane_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    input: &[Vector<F, N>],
+    bias: &[Vector<F, N>],
+    weight: &[Vector<F, N>],
+    rscale: &[F],
+    dx: &mut [Vector<F, N>],
+    dw_partial: &mut [Vector<F, N>],
     inv_dim: F,
     dim_lines: usize,
     rows: usize,
@@ -998,10 +999,10 @@ fn rms_norm_backward_plane_kernel<F: Float + CubeElement, N: Size>(
             dots += gw * xi;
         }
     }
-    let mut dot = dots[0];
+    let mut dot = dots.extract(0usize);
     #[unroll]
     for l in 1..N::value() {
-        dot += dots[l];
+        dot += dots.extract(l);
     }
     let mut row_dot = dot;
     if comptime!(seg_bits == 0) {
@@ -1043,14 +1044,14 @@ fn rms_norm_backward_plane_kernel<F: Float + CubeElement, N: Size>(
 /// gradient is `sum over rows of g * x * r` — left here as a per-row partial that the
 /// caller reduces, because a cross-row sum inside the kernel would need atomics.
 #[cube(launch_unchecked)]
-fn rms_norm_backward_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    input: &Array<Vector<F, N>>,
-    bias: &Array<Vector<F, N>>,
-    weight: &Array<Vector<F, N>>,
-    rscale: &Array<F>,
-    dx: &mut Array<Vector<F, N>>,
-    dw_partial: &mut Array<Vector<F, N>>,
+fn rms_norm_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    input: &[Vector<F, N>],
+    bias: &[Vector<F, N>],
+    weight: &[Vector<F, N>],
+    rscale: &[F],
+    dx: &mut [Vector<F, N>],
+    dw_partial: &mut [Vector<F, N>],
     inv_dim: F,
     dim_lines: usize,
     rows: usize,
@@ -1088,10 +1089,10 @@ fn rms_norm_backward_kernel<F: Float + CubeElement, N: Size>(
             };
             dots += gw * xi;
         }
-        let mut dot = dots[0];
+        let mut dot = dots.extract(0usize);
         #[unroll]
         for lane in 1..N::value() {
-            dot += dots[lane];
+            dot += dots.extract(lane);
         }
 
         let scale_v = Vector::<F, N>::new(scale);
@@ -1175,15 +1176,15 @@ pub fn rms_norm<R: Runtime, E: FloatElem>(
         return Ok((out, scale));
     }
 
-    let line = line_size_for::<R, E>(input.client(), dim);
+    let line = line_size_for::<E>(input.client(), dim);
     let placeholder = Tensor::<R, E>::empty(Shape::new(vec![line]), input.device());
     let gain = weight.unwrap_or(&placeholder);
     let bias_arg = bias.unwrap_or(&placeholder);
     if let Some((count, cube_dim, seg_bits)) =
-        plane_segments_per_row::<R>(input.client(), rows, dim / line)
+        plane_segments_per_row(input.client(), rows, dim / line)
     {
         unsafe {
-            rms_norm_plane_kernel::launch_unchecked::<E, R>(
+            rms_norm_plane_kernel::launch_unchecked::<E>(
                 input.client(),
                 count,
                 cube_dim,
@@ -1208,7 +1209,7 @@ pub fn rms_norm<R: Runtime, E: FloatElem>(
     }
     let (count, cube_dim) = launch_1d(input.client(), rows, dim);
     unsafe {
-        rms_norm_kernel::launch_unchecked::<E, R>(
+        rms_norm_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             cube_dim,
@@ -1253,7 +1254,7 @@ pub fn rms_norm_backward<R: Runtime, E: FloatElem>(
         ));
     }
 
-    let line = line_size_for::<R, E>(input.client(), dim);
+    let line = line_size_for::<E>(input.client(), dim);
     let placeholder = Tensor::<R, E>::empty(Shape::new(vec![line]), input.device());
     let gain = weight.unwrap_or(&placeholder);
     let bias_arg = bias.unwrap_or(&placeholder);
@@ -1263,10 +1264,10 @@ pub fn rms_norm_backward<R: Runtime, E: FloatElem>(
         None => placeholder.clone(),
     };
     if let Some((count, cube_dim, seg_bits)) =
-        plane_segments_per_row::<R>(input.client(), rows, dim / line)
+        plane_segments_per_row(input.client(), rows, dim / line)
     {
         unsafe {
-            rms_norm_backward_plane_kernel::launch_unchecked::<E, R>(
+            rms_norm_backward_plane_kernel::launch_unchecked::<E>(
                 input.client(),
                 count,
                 cube_dim,
@@ -1291,7 +1292,7 @@ pub fn rms_norm_backward<R: Runtime, E: FloatElem>(
     } else {
         let (count, cube_dim) = launch_1d(input.client(), rows, dim);
         unsafe {
-            rms_norm_backward_kernel::launch_unchecked::<E, R>(
+            rms_norm_backward_kernel::launch_unchecked::<E>(
                 input.client(),
                 count,
                 cube_dim,
@@ -1337,10 +1338,10 @@ pub fn rms_norm_backward<R: Runtime, E: FloatElem>(
 /// its weight underflows to exactly zero and a row with nothing legal comes out
 /// uniform, both as the composed chain has them.
 #[cube(launch_unchecked)]
-fn masked_softmax_kernel<F: Float + CubeElement, N: Size>(
-    scores: &Array<Vector<F, N>>,
-    legal: &Array<Vector<F, N>>,
-    out: &mut Array<Vector<F, N>>,
+fn masked_softmax_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    scores: &[Vector<F, N>],
+    legal: &[Vector<F, N>],
+    out: &mut [Vector<F, N>],
     scale: F,
     dim_lines: usize,
     rows: usize,
@@ -1355,30 +1356,30 @@ fn masked_softmax_kernel<F: Float + CubeElement, N: Size>(
 
         let mut tops = Vector::<F, N>::new(F::min_value());
         for i in 0..dim_lines {
-            let v = select_many(legal[mask_base + i].equal(zero), floor, scores[base + i] * scale_v);
+            let v = select_many(legal[mask_base + i].equal(&zero), floor, scores[base + i] * scale_v);
             tops = tops.max(v);
         }
-        let mut top = tops[0];
+        let mut top = tops.extract(0usize);
         #[unroll]
         for l in 1..N::value() {
-            top = top.max(tops[l]);
+            top = top.max(tops.extract(l));
         }
         let top_v = Vector::<F, N>::new(top);
 
         let mut sums = Vector::<F, N>::new(F::new(0.0_f32));
         for i in 0..dim_lines {
-            let v = select_many(legal[mask_base + i].equal(zero), floor, scores[base + i] * scale_v);
+            let v = select_many(legal[mask_base + i].equal(&zero), floor, scores[base + i] * scale_v);
             sums += (v - top_v).exp();
         }
-        let mut total = sums[0];
+        let mut total = sums.extract(0usize);
         #[unroll]
         for l in 1..N::value() {
-            total += sums[l];
+            total += sums.extract(l);
         }
         let total_v = Vector::<F, N>::new(total);
 
         for i in 0..dim_lines {
-            let v = select_many(legal[mask_base + i].equal(zero), floor, scores[base + i] * scale_v);
+            let v = select_many(legal[mask_base + i].equal(&zero), floor, scores[base + i] * scale_v);
             out[base + i] = (v - top_v).exp() / total_v;
         }
     }
@@ -1389,10 +1390,10 @@ fn masked_softmax_kernel<F: Float + CubeElement, N: Size>(
 /// contiguous across the lanes that issue them, and the maximum and the sum are
 /// one plane reduction each.
 #[cube(launch_unchecked)]
-fn masked_softmax_plane_kernel<F: Float + CubeElement, N: Size>(
-    scores: &Array<Vector<F, N>>,
-    legal: &Array<Vector<F, N>>,
-    out: &mut Array<Vector<F, N>>,
+fn masked_softmax_plane_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    scores: &[Vector<F, N>],
+    legal: &[Vector<F, N>],
+    out: &mut [Vector<F, N>],
     scale: F,
     dim_lines: usize,
     rows: usize,
@@ -1421,14 +1422,14 @@ fn masked_softmax_plane_kernel<F: Float + CubeElement, N: Size>(
     for s in 0..steps {
         let i = lane + s * width;
         if i < dim_lines {
-            let v = select_many(legal[mask_base + i].equal(zero), floor, scores[base + i] * scale_v);
+            let v = select_many(legal[mask_base + i].equal(&zero), floor, scores[base + i] * scale_v);
             tops = tops.max(v);
         }
     }
-    let mut top = tops[0];
+    let mut top = tops.extract(0usize);
     #[unroll]
     for l in 1..N::value() {
-        top = top.max(tops[l]);
+        top = top.max(tops.extract(l));
     }
     let mut row_top = top;
     if comptime!(seg_bits == 0) {
@@ -1445,14 +1446,14 @@ fn masked_softmax_plane_kernel<F: Float + CubeElement, N: Size>(
     for s in 0..steps {
         let i = lane + s * width;
         if i < dim_lines {
-            let v = select_many(legal[mask_base + i].equal(zero), floor, scores[base + i] * scale_v);
+            let v = select_many(legal[mask_base + i].equal(&zero), floor, scores[base + i] * scale_v);
             sums += (v - top_v).exp();
         }
     }
-    let mut total = sums[0];
+    let mut total = sums.extract(0usize);
     #[unroll]
     for l in 1..N::value() {
-        total += sums[l];
+        total += sums.extract(l);
     }
     let mut row_total = total;
     if comptime!(seg_bits == 0) {
@@ -1468,7 +1469,7 @@ fn masked_softmax_plane_kernel<F: Float + CubeElement, N: Size>(
     for s in 0..steps {
         let i = lane + s * width;
         if i < dim_lines && live {
-            let v = select_many(legal[mask_base + i].equal(zero), floor, scores[base + i] * scale_v);
+            let v = select_many(legal[mask_base + i].equal(&zero), floor, scores[base + i] * scale_v);
             out[base + i] = (v - top_v).exp() / total_v;
         }
     }
@@ -1478,11 +1479,11 @@ fn masked_softmax_plane_kernel<F: Float + CubeElement, N: Size>(
 /// `dx_j = scale * w_j * (g_j - sum_i g_i w_i)` at a legal slot and zero at a
 /// masked one, which is the composed rule's `g * legal`.
 #[cube(launch_unchecked)]
-fn masked_softmax_backward_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    weights: &Array<Vector<F, N>>,
-    legal: &Array<Vector<F, N>>,
-    dx: &mut Array<Vector<F, N>>,
+fn masked_softmax_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    weights: &[Vector<F, N>],
+    legal: &[Vector<F, N>],
+    dx: &mut [Vector<F, N>],
     scale: F,
     dim_lines: usize,
     rows: usize,
@@ -1498,27 +1499,27 @@ fn masked_softmax_backward_kernel<F: Float + CubeElement, N: Size>(
         for i in 0..dim_lines {
             dots += grad[base + i] * weights[base + i];
         }
-        let mut dot = dots[0];
+        let mut dot = dots.extract(0usize);
         #[unroll]
         for l in 1..N::value() {
-            dot += dots[l];
+            dot += dots.extract(l);
         }
         let dot_v = Vector::<F, N>::new(dot);
 
         for i in 0..dim_lines {
             let pulled = weights[base + i] * (grad[base + i] - dot_v) * scale_v;
-            dx[base + i] = select_many(legal[mask_base + i].equal(zero), zero, pulled);
+            dx[base + i] = select_many(legal[mask_base + i].equal(&zero), zero, pulled);
         }
     }
 }
 
 /// [`masked_softmax_backward_kernel`] with one plane or plane segment per row.
 #[cube(launch_unchecked)]
-fn masked_softmax_backward_plane_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    weights: &Array<Vector<F, N>>,
-    legal: &Array<Vector<F, N>>,
-    dx: &mut Array<Vector<F, N>>,
+fn masked_softmax_backward_plane_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    weights: &[Vector<F, N>],
+    legal: &[Vector<F, N>],
+    dx: &mut [Vector<F, N>],
     scale: F,
     dim_lines: usize,
     rows: usize,
@@ -1547,10 +1548,10 @@ fn masked_softmax_backward_plane_kernel<F: Float + CubeElement, N: Size>(
             dots += grad[base + i] * weights[base + i];
         }
     }
-    let mut dot = dots[0];
+    let mut dot = dots.extract(0usize);
     #[unroll]
     for l in 1..N::value() {
-        dot += dots[l];
+        dot += dots.extract(l);
     }
     let mut row_dot = dot;
     if comptime!(seg_bits == 0) {
@@ -1567,7 +1568,7 @@ fn masked_softmax_backward_plane_kernel<F: Float + CubeElement, N: Size>(
         let i = lane + s * width;
         if i < dim_lines && live {
             let pulled = weights[base + i] * (grad[base + i] - dot_v) * scale_v;
-            dx[base + i] = select_many(legal[mask_base + i].equal(zero), zero, pulled);
+            dx[base + i] = select_many(legal[mask_base + i].equal(&zero), zero, pulled);
         }
     }
 }
@@ -1613,12 +1614,12 @@ pub fn masked_softmax<R: Runtime, E: FloatElem>(
     if rows == 0 || dim == 0 {
         return Ok(out);
     }
-    let line = line_size_for::<R, E>(input.client(), dim);
+    let line = line_size_for::<E>(input.client(), dim);
     if let Some((count, cube_dim, seg_bits)) =
-        plane_segments_per_row::<R>(input.client(), rows, dim / line)
+        plane_segments_per_row(input.client(), rows, dim / line)
     {
         unsafe {
-            masked_softmax_plane_kernel::launch_unchecked::<E, R>(
+            masked_softmax_plane_kernel::launch_unchecked::<E>(
                 input.client(),
                 count,
                 cube_dim,
@@ -1637,7 +1638,7 @@ pub fn masked_softmax<R: Runtime, E: FloatElem>(
     }
     let (count, cube_dim) = launch_1d(input.client(), rows, dim);
     unsafe {
-        masked_softmax_kernel::launch_unchecked::<E, R>(
+        masked_softmax_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             cube_dim,
@@ -1677,12 +1678,12 @@ pub fn masked_softmax_backward<R: Runtime, E: FloatElem>(
     if rows == 0 || dim == 0 {
         return Ok(dx);
     }
-    let line = line_size_for::<R, E>(weights.client(), dim);
+    let line = line_size_for::<E>(weights.client(), dim);
     if let Some((count, cube_dim, seg_bits)) =
-        plane_segments_per_row::<R>(weights.client(), rows, dim / line)
+        plane_segments_per_row(weights.client(), rows, dim / line)
     {
         unsafe {
-            masked_softmax_backward_plane_kernel::launch_unchecked::<E, R>(
+            masked_softmax_backward_plane_kernel::launch_unchecked::<E>(
                 weights.client(),
                 count,
                 cube_dim,
@@ -1702,7 +1703,7 @@ pub fn masked_softmax_backward<R: Runtime, E: FloatElem>(
     }
     let (count, cube_dim) = launch_1d(weights.client(), rows, dim);
     unsafe {
-        masked_softmax_backward_kernel::launch_unchecked::<E, R>(
+        masked_softmax_backward_kernel::launch_unchecked::<E>(
             weights.client(),
             count,
             cube_dim,
@@ -1776,11 +1777,11 @@ impl RotationLayout {
 
 /// `out[i] = x1 * cos - x2 * sin`, `out[half + i] = x1 * sin + x2 * cos`.
 #[cube(launch_unchecked)]
-fn rotate_halves_kernel<F: Float + CubeElement, N: Size>(
-    x: &Array<Vector<F, N>>,
-    cos: &Array<Vector<F, N>>,
-    sin: &Array<Vector<F, N>>,
-    out: &mut Array<Vector<F, N>>,
+fn rotate_halves_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    x: &[Vector<F, N>],
+    cos: &[Vector<F, N>],
+    sin: &[Vector<F, N>],
+    out: &mut [Vector<F, N>],
     half_lines: usize,
     repeat: usize,
     table_rows: usize,
@@ -1815,14 +1816,14 @@ fn rotate_halves_kernel<F: Float + CubeElement, N: Size>(
 /// them back down to the table's shape is the caller's job, and the autodiff layer
 /// already owns that step.
 #[cube(launch_unchecked)]
-fn rotate_halves_backward_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    x: &Array<Vector<F, N>>,
-    cos: &Array<Vector<F, N>>,
-    sin: &Array<Vector<F, N>>,
-    dx: &mut Array<Vector<F, N>>,
-    dcos: &mut Array<Vector<F, N>>,
-    dsin: &mut Array<Vector<F, N>>,
+fn rotate_halves_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    x: &[Vector<F, N>],
+    cos: &[Vector<F, N>],
+    sin: &[Vector<F, N>],
+    dx: &mut [Vector<F, N>],
+    dcos: &mut [Vector<F, N>],
+    dsin: &mut [Vector<F, N>],
     half_lines: usize,
     repeat: usize,
     table_rows: usize,
@@ -1867,7 +1868,7 @@ fn rotation_launch<R: Runtime, E: FloatElem>(
 ) -> (usize, usize, usize, CubeCount, CubeDim) {
     let half = x.shape().dim_from_end(0) / 2;
     let rows = x.len() / (2 * half).max(1);
-    let line = line_size_for::<R, E>(x.client(), half);
+    let line = line_size_for::<E>(x.client(), half);
     let lanes = rows * (half / line);
     let (count, dim) = launch_1d(x.client(), lanes, line);
     let _ = layout;
@@ -1897,7 +1898,7 @@ pub fn rotate_halves<R: Runtime, E: FloatElem>(
     }
     let (line, half_lines, lanes, count, dim) = rotation_launch::<R, E>(x, layout);
     unsafe {
-        rotate_halves_kernel::launch_unchecked::<E, R>(
+        rotate_halves_kernel::launch_unchecked::<E>(
             x.client(),
             count,
             dim,
@@ -1944,7 +1945,7 @@ pub fn rotate_halves_backward<R: Runtime, E: FloatElem>(
     }
     let (line, half_lines, lanes, count, dim) = rotation_launch::<R, E>(x, layout);
     unsafe {
-        rotate_halves_backward_kernel::launch_unchecked::<E, R>(
+        rotate_halves_backward_kernel::launch_unchecked::<E>(
             x.client(),
             count,
             dim,
@@ -1978,13 +1979,13 @@ pub fn rotate_halves_backward<R: Runtime, E: FloatElem>(
 /// weight slices, three zero-padded shifts and seven multiply-adds — about twenty
 /// launches to produce one token's worth of output, most of it thrown away.
 #[cube(launch_unchecked)]
-fn causal_conv1d_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    history: &Array<Vector<F, N>>,
-    weight: &Array<Vector<F, N>>,
-    bias: &Array<Vector<F, N>>,
-    reset: &Array<F>,
-    out: &mut Array<Vector<F, N>>,
+fn causal_conv1d_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    history: &[Vector<F, N>],
+    weight: &[Vector<F, N>],
+    bias: &[Vector<F, N>],
+    reset: &[F],
+    out: &mut [Vector<F, N>],
     channels: usize,
     seq: usize,
     carry: usize,
@@ -2041,11 +2042,11 @@ fn causal_conv1d_kernel<F: Float + CubeElement, N: Size>(
 /// convolution is linear, so a zeroed tap and a skipped tap are the same thing.
 /// This is what keeps a windowed forward pass equal to one long one.
 #[cube(launch_unchecked)]
-fn causal_conv1d_history_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    history: &Array<Vector<F, N>>,
-    reset: &Array<F>,
-    out: &mut Array<Vector<F, N>>,
+fn causal_conv1d_history_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    history: &[Vector<F, N>],
+    reset: &[F],
+    out: &mut [Vector<F, N>],
     channels: usize,
     seq: usize,
     carry: usize,
@@ -2099,12 +2100,12 @@ fn causal_conv1d_history_kernel<F: Float + CubeElement, N: Size>(
 // runtime one or the specialisation is lost.
 #[allow(clippy::collapsible_if)]
 #[cube(launch_unchecked)]
-fn causal_conv1d_input_grad_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    weight: &Array<Vector<F, N>>,
-    reset: &Array<F>,
-    d_input: &mut Array<Vector<F, N>>,
-    d_history: &mut Array<Vector<F, N>>,
+fn causal_conv1d_input_grad_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    weight: &[Vector<F, N>],
+    reset: &[F],
+    d_input: &mut [Vector<F, N>],
+    d_history: &mut [Vector<F, N>],
     channels: usize,
     seq: usize,
     carry: usize,
@@ -2156,9 +2157,9 @@ fn causal_conv1d_input_grad_kernel<F: Float + CubeElement, N: Size>(
 /// clamped, unconditional load, masked afterwards).
 #[allow(clippy::too_many_arguments)]
 #[cube]
-fn conv_window_value<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    history: &Array<Vector<F, N>>,
+fn conv_window_value<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    history: &[Vector<F, N>],
     batch: usize,
     u: usize,
     seq: usize,
@@ -2195,13 +2196,13 @@ fn conv_window_value<F: Float + CubeElement, N: Size>(
 #[allow(clippy::collapsible_if)]
 #[allow(clippy::too_many_arguments)]
 #[cube(launch_unchecked)]
-fn causal_conv1d_weight_grad_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    input: &Array<Vector<F, N>>,
-    history: &Array<Vector<F, N>>,
-    reset: &Array<F>,
-    d_weight: &mut Array<Vector<F, N>>,
-    d_bias: &mut Array<Vector<F, N>>,
+fn causal_conv1d_weight_grad_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    input: &[Vector<F, N>],
+    history: &[Vector<F, N>],
+    reset: &[F],
+    d_weight: &mut [Vector<F, N>],
+    d_bias: &mut [Vector<F, N>],
     channels: usize,
     seq: usize,
     carry: usize,
@@ -2303,8 +2304,8 @@ fn causal_conv1d_weight_grad_kernel<F: Float + CubeElement, N: Size>(
 /// Batch groups for [`causal_conv1d_backward`]'s weight gradient: enough units to
 /// fill a GPU (about 16k), one group on the CPU runtime, where the
 /// one-unit-per-channel walk already has more lanes than cores.
-fn conv_weight_grad_groups<R: Runtime>(
-    client: &ComputeClient<R>,
+fn conv_weight_grad_groups(
+    client: &Client,
     base_lanes: usize,
     batches: usize,
 ) -> usize {
@@ -2333,7 +2334,7 @@ fn conv_shape<R: Runtime, E: FloatElem>(input: &Tensor<R, E>, weight: &Tensor<R,
         channels,
         carry: weight.shape().dim(0) - 1,
         taps: weight.shape().dim(0),
-        line: line_size_for::<R, E>(input.client(), channels),
+        line: line_size_for::<E>(input.client(), channels),
     }
 }
 
@@ -2381,7 +2382,7 @@ pub fn causal_conv1d<R: Runtime, E: FloatElem>(
     let lanes = s.batches * s.seq * (s.channels / s.line);
     let (count, dim) = launch_1d(input.client(), lanes, s.taps * s.line);
     unsafe {
-        causal_conv1d_kernel::launch_unchecked::<E, R>(
+        causal_conv1d_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -2425,7 +2426,7 @@ pub fn causal_conv1d_history<R: Runtime, E: FloatElem>(
     let lanes = s.batches * s.carry * (s.channels / s.line);
     let (count, dim) = launch_1d(input.client(), lanes, s.line);
     unsafe {
-        causal_conv1d_history_kernel::launch_unchecked::<E, R>(
+        causal_conv1d_history_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -2449,11 +2450,11 @@ pub fn causal_conv1d_history<R: Runtime, E: FloatElem>(
 /// copy of the tail of the window, so the gradient is a routing of `grad` back into
 /// whichever buffer each position came from, and zero everywhere else.
 #[cube(launch_unchecked)]
-fn causal_conv1d_history_grad_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    reset: &Array<F>,
-    d_input: &mut Array<Vector<F, N>>,
-    d_history: &mut Array<Vector<F, N>>,
+fn causal_conv1d_history_grad_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    reset: &[F],
+    d_input: &mut [Vector<F, N>],
+    d_history: &mut [Vector<F, N>],
     channels: usize,
     seq: usize,
     carry: usize,
@@ -2520,7 +2521,7 @@ pub fn causal_conv1d_history_backward<R: Runtime, E: FloatElem>(
     let lanes = s.batches * (s.seq + s.carry) * channel_lines;
     let (count, dim) = launch_1d(input.client(), lanes, s.line);
     unsafe {
-        causal_conv1d_history_grad_kernel::launch_unchecked::<E, R>(
+        causal_conv1d_history_grad_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -2569,7 +2570,7 @@ pub fn causal_conv1d_backward<R: Runtime, E: FloatElem>(
     let lanes = s.batches * (s.seq + s.carry) * channel_lines;
     let (count, dim) = launch_1d(input.client(), lanes, s.taps * s.line);
     unsafe {
-        causal_conv1d_input_grad_kernel::launch_unchecked::<E, R>(
+        causal_conv1d_input_grad_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -2610,7 +2611,7 @@ pub fn causal_conv1d_backward<R: Runtime, E: FloatElem>(
     let lanes = groups * base_lanes;
     let (count, dim) = launch_1d(input.client(), lanes, per_group * s.seq * s.line * s.taps);
     unsafe {
-        causal_conv1d_weight_grad_kernel::launch_unchecked::<E, R>(
+        causal_conv1d_weight_grad_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -2656,11 +2657,11 @@ pub fn causal_conv1d_backward<R: Runtime, E: FloatElem>(
 /// recomputed in the adjoint rather than saved: one exponential is cheaper than the
 /// buffer it would take to carry it.
 #[cube(launch_unchecked)]
-fn silu_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    output: &mut Array<Vector<F, N>>,
+fn silu_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
     #[comptime] backward: bool,
-    grad: &Array<Vector<F, N>>,
+    grad: &[Vector<F, N>],
 ) {
     if ABSOLUTE_POS < output.len() {
         let x = input[ABSOLUTE_POS];
@@ -2683,10 +2684,10 @@ fn silu_launch<R: Runtime, E: FloatElem>(
     if n == 0 {
         return out;
     }
-    let line = line_size_for::<R, E>(input.client(), n);
+    let line = line_size_for::<E>(input.client(), n);
     let (count, dim) = launch_1d(input.client(), n / line, line);
     unsafe {
-        silu_kernel::launch_unchecked::<E, R>(
+        silu_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -2752,11 +2753,11 @@ fn project_silu_grad<F: Float>(x: F, g: F) -> F {
 /// one.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn silu_split_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    o0: &mut Array<Vector<F, N>>,
-    o1: &mut Array<Vector<F, N>>,
-    o2: &mut Array<Vector<F, N>>,
+fn silu_split_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    o0: &mut [Vector<F, N>],
+    o1: &mut [Vector<F, N>],
+    o2: &mut [Vector<F, N>],
     row: usize,
     s1: usize,
     s2: usize,
@@ -2787,12 +2788,12 @@ fn silu_split_kernel<F: Float + CubeElement, N: Size>(
 /// inverse layout in one launch rather than a `cat` plus a `silu_backward`.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn silu_split_backward_kernel<F: Float + CubeElement, N: Size>(
-    g0: &Array<Vector<F, N>>,
-    g1: &Array<Vector<F, N>>,
-    g2: &Array<Vector<F, N>>,
-    input: &Array<Vector<F, N>>,
-    out: &mut Array<Vector<F, N>>,
+fn silu_split_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    g0: &[Vector<F, N>],
+    g1: &[Vector<F, N>],
+    g2: &[Vector<F, N>],
+    input: &[Vector<F, N>],
+    out: &mut [Vector<F, N>],
     row: usize,
     s1: usize,
     s2: usize,
@@ -2843,7 +2844,7 @@ fn silu_split_layout(shape: &Shape, widths: &[usize]) -> Result<(Vec<u32>, usize
 }
 
 /// Vector width for [`silu_split`]'s kernels: one that divides every band.
-fn silu_split_line<R: Runtime, E: FloatElem>(client: &ComputeClient<R>, widths: &[usize]) -> usize {
+fn silu_split_line<E: FloatElem>(client: &Client, widths: &[usize]) -> usize {
     let run = widths.iter().fold(0usize, |a, &w| {
         let (mut x, mut y) = (a, w);
         while y != 0 {
@@ -2851,7 +2852,7 @@ fn silu_split_line<R: Runtime, E: FloatElem>(client: &ComputeClient<R>, widths: 
         }
         x
     });
-    line_size_for::<R, E>(client, run)
+    line_size_for::<E>(client, run)
 }
 
 /// Split the last axis into three bands and apply `silu` in the same pass.
@@ -2875,11 +2876,11 @@ pub fn silu_split<R: Runtime, E: FloatElem>(
         .iter()
         .map(|w| Tensor::empty(input.shape().with_dim(input.rank() - 1, *w), input.device()))
         .collect();
-    let line = silu_split_line::<R, E>(input.client(), widths);
+    let line = silu_split_line::<E>(input.client(), widths);
     let m = |i: usize| meta[i] as usize / line;
     let (count, dim) = launch_1d(input.client(), input.len() / line, 8 * line);
     unsafe {
-        silu_split_kernel::launch_unchecked::<E, R>(
+        silu_split_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -2919,11 +2920,11 @@ pub fn silu_split_backward<R: Runtime, E: FloatElem>(
     if input.is_empty() {
         return Ok(out);
     }
-    let line = silu_split_line::<R, E>(input.client(), widths);
+    let line = silu_split_line::<E>(input.client(), widths);
     let m = |i: usize| meta[i] as usize / line;
     let (count, dim) = launch_1d(input.client(), input.len() / line, 16 * line);
     unsafe {
-        silu_split_backward_kernel::launch_unchecked::<E, R>(
+        silu_split_backward_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -2953,13 +2954,13 @@ pub fn silu_split_backward<R: Runtime, E: FloatElem>(
 /// as the unused `grad` input is aliased to `a` — neither is ever written outside
 /// its own branch.
 #[cube(launch_unchecked)]
-fn swiglu_kernel<F: Float + CubeElement, N: Size>(
-    a: &Array<Vector<F, N>>,
-    b: &Array<Vector<F, N>>,
-    out: &mut Array<Vector<F, N>>,
-    db: &mut Array<Vector<F, N>>,
+fn swiglu_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    a: &[Vector<F, N>],
+    b: &[Vector<F, N>],
+    out: &mut [Vector<F, N>],
+    db: &mut [Vector<F, N>],
     #[comptime] backward: bool,
-    grad: &Array<Vector<F, N>>,
+    grad: &[Vector<F, N>],
 ) {
     if ABSOLUTE_POS < out.len() {
         let bv = b[ABSOLUTE_POS];
@@ -2989,11 +2990,11 @@ fn swiglu_launch<R: Runtime, E: FloatElem>(
             grad.map(|_| Tensor::empty(a.shape().clone(), a.device())),
         );
     }
-    let line = line_size_for::<R, E>(a.client(), n);
+    let line = line_size_for::<E>(a.client(), n);
     let (count, dim) = launch_1d(a.client(), n / line, line);
     let db = grad.map(|_| Tensor::empty(a.shape().clone(), a.device()));
     unsafe {
-        swiglu_kernel::launch_unchecked::<E, R>(
+        swiglu_kernel::launch_unchecked::<E>(
             a.client(),
             count,
             dim,
@@ -3050,11 +3051,11 @@ pub fn swiglu_backward<R: Runtime, E: FloatElem>(
 /// and their adjoints become one launch each. `sigmoid` is recomputed in the
 /// adjoint rather than saved from the forward pass, which never needs it.
 #[cube(launch_unchecked)]
-fn softplus_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    output: &mut Array<Vector<F, N>>,
+fn softplus_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
     #[comptime] backward: bool,
-    grad: &Array<Vector<F, N>>,
+    grad: &[Vector<F, N>],
 ) {
     if ABSOLUTE_POS < output.len() {
         let x = input[ABSOLUTE_POS];
@@ -3080,10 +3081,10 @@ fn softplus_launch<R: Runtime, E: FloatElem>(
     if n == 0 {
         return out;
     }
-    let line = line_size_for::<R, E>(input.client(), n);
+    let line = line_size_for::<E>(input.client(), n);
     let (count, dim) = launch_1d(input.client(), n / line, line);
     unsafe {
-        softplus_kernel::launch_unchecked::<E, R>(
+        softplus_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -3120,13 +3121,13 @@ pub fn softplus_backward<R: Runtime, E: FloatElem>(
 /// shape/stride buffer at all, on top of being one launch instead of two. Run at
 /// line size 1: `bias_len` need not be a multiple of any wider vector width.
 #[cube(launch_unchecked)]
-fn bias_softplus_kernel<F: Float + CubeElement, N: Size>(
-    x: &Array<Vector<F, N>>,
-    bias: &Array<Vector<F, N>>,
-    out: &mut Array<Vector<F, N>>,
+fn bias_softplus_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    x: &[Vector<F, N>],
+    bias: &[Vector<F, N>],
+    out: &mut [Vector<F, N>],
     bias_len: usize,
     #[comptime] backward: bool,
-    grad: &Array<Vector<F, N>>,
+    grad: &[Vector<F, N>],
 ) {
     if ABSOLUTE_POS < out.len() {
         let biased = x[ABSOLUTE_POS] + bias[ABSOLUTE_POS % bias_len];
@@ -3156,7 +3157,7 @@ fn bias_softplus_launch<R: Runtime, E: FloatElem>(
     let bias_len = bias.len();
     let (count, dim) = launch_1d(x.client(), n, 1);
     unsafe {
-        bias_softplus_kernel::launch_unchecked::<E, R>(
+        bias_softplus_kernel::launch_unchecked::<E>(
             x.client(),
             count,
             dim,
@@ -3220,12 +3221,12 @@ pub fn bias_softplus_backward<R: Runtime, E: FloatElem>(
 /// three broadcast multiplies and two adds, on tensors of a few thousand elements —
 /// five launches whose arithmetic would fit comfortably in one.
 #[cube(launch_unchecked)]
-fn ssm_state_update_kernel<F: Float + CubeElement, N: Size>(
-    x0: &Array<Vector<F, N>>,
-    x1: &Array<Vector<F, N>>,
-    x2: &Array<Vector<F, N>>,
-    scales: &Array<F>,
-    out: &mut Array<Vector<F, N>>,
+fn ssm_state_update_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    x0: &[Vector<F, N>],
+    x1: &[Vector<F, N>],
+    x2: &[Vector<F, N>],
+    scales: &[F],
+    out: &mut [Vector<F, N>],
     inner: usize,
     heads: usize,
 ) {
@@ -3239,12 +3240,12 @@ fn ssm_state_update_kernel<F: Float + CubeElement, N: Size>(
 
 /// The state-tensor half of the adjoint: `dx_i = grad * s_i`.
 #[cube(launch_unchecked)]
-fn ssm_state_update_grad_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    scales: &Array<F>,
-    dx0: &mut Array<Vector<F, N>>,
-    dx1: &mut Array<Vector<F, N>>,
-    dx2: &mut Array<Vector<F, N>>,
+fn ssm_state_update_grad_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    scales: &[F],
+    dx0: &mut [Vector<F, N>],
+    dx1: &mut [Vector<F, N>],
+    dx2: &mut [Vector<F, N>],
     inner: usize,
     heads: usize,
 ) {
@@ -3259,12 +3260,12 @@ fn ssm_state_update_grad_kernel<F: Float + CubeElement, N: Size>(
 
 /// The scale half of the adjoint: `ds_i = sum over the head's elements of grad * x_i`.
 #[cube(launch_unchecked)]
-fn ssm_state_scale_grad_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    x0: &Array<Vector<F, N>>,
-    x1: &Array<Vector<F, N>>,
-    x2: &Array<Vector<F, N>>,
-    d_scales: &mut Array<F>,
+fn ssm_state_scale_grad_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    x0: &[Vector<F, N>],
+    x1: &[Vector<F, N>],
+    x2: &[Vector<F, N>],
+    d_scales: &mut [F],
     inner: usize,
     heads: usize,
 ) {
@@ -3279,14 +3280,14 @@ fn ssm_state_scale_grad_kernel<F: Float + CubeElement, N: Size>(
             a1 += g * x1[base + i];
             a2 += g * x2[base + i];
         }
-        let mut t0 = a0[0];
-        let mut t1 = a1[0];
-        let mut t2 = a2[0];
+        let mut t0 = a0.extract(0usize);
+        let mut t1 = a1.extract(0usize);
+        let mut t2 = a2.extract(0usize);
         #[unroll]
         for lane in 1..N::value() {
-            t0 += a0[lane];
-            t1 += a1[lane];
-            t2 += a2[lane];
+            t0 += a0.extract(lane);
+            t1 += a1.extract(lane);
+            t2 += a2.extract(lane);
         }
         d_scales[ABSOLUTE_POS] = t0;
         d_scales[heads + ABSOLUTE_POS] = t1;
@@ -3317,10 +3318,10 @@ pub fn ssm_state_update<R: Runtime, E: FloatElem>(
         return Ok(out);
     }
     let inner = n / heads;
-    let line = line_size_for::<R, E>(x[0].client(), inner);
+    let line = line_size_for::<E>(x[0].client(), inner);
     let (count, dim) = launch_1d(x[0].client(), n / line, line);
     unsafe {
-        ssm_state_update_kernel::launch_unchecked::<E, R>(
+        ssm_state_update_kernel::launch_unchecked::<E>(
             x[0].client(),
             count,
             dim,
@@ -3358,11 +3359,11 @@ pub fn ssm_state_update_backward<R: Runtime, E: FloatElem>(
         return Ok((dx, ds));
     }
     let inner = n / heads;
-    let line = line_size_for::<R, E>(grad.client(), inner);
+    let line = line_size_for::<E>(grad.client(), inner);
 
     let (count, dim) = launch_1d(grad.client(), n / line, line);
     unsafe {
-        ssm_state_update_grad_kernel::launch_unchecked::<E, R>(
+        ssm_state_update_grad_kernel::launch_unchecked::<E>(
             grad.client(),
             count,
             dim,
@@ -3379,7 +3380,7 @@ pub fn ssm_state_update_backward<R: Runtime, E: FloatElem>(
 
     let (count, dim) = launch_1d(grad.client(), heads, inner);
     unsafe {
-        ssm_state_scale_grad_kernel::launch_unchecked::<E, R>(
+        ssm_state_scale_grad_kernel::launch_unchecked::<E>(
             grad.client(),
             count,
             dim,
@@ -3406,11 +3407,11 @@ pub fn ssm_state_update_backward<R: Runtime, E: FloatElem>(
 /// angles each. Composed of primitives this is a broadcast multiply, an add, and a
 /// four-op wrap.
 #[cube(launch_unchecked)]
-fn ssm_angle_kernel<F: Float + CubeElement, N: Size>(
-    dt: &Array<F>,
-    theta: &Array<Vector<F, N>>,
-    prev: &Array<Vector<F, N>>,
-    phi: &mut Array<Vector<F, N>>,
+fn ssm_angle_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    dt: &[F],
+    theta: &[Vector<F, N>],
+    prev: &[Vector<F, N>],
+    phi: &mut [Vector<F, N>],
     two_pi: F,
     inv_two_pi: F,
     inner: usize,
@@ -3434,12 +3435,12 @@ fn ssm_angle_kernel<F: Float + CubeElement, N: Size>(
 /// the identity and the gradient passes straight through to `prev`. `dt`'s share is
 /// left as a per-element partial for the caller to sum over the angles.
 #[cube(launch_unchecked)]
-fn ssm_angle_backward_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    dt: &Array<F>,
-    theta: &Array<Vector<F, N>>,
-    d_theta: &mut Array<Vector<F, N>>,
-    d_dt_partial: &mut Array<Vector<F, N>>,
+fn ssm_angle_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    dt: &[F],
+    theta: &[Vector<F, N>],
+    d_theta: &mut [Vector<F, N>],
+    d_dt_partial: &mut [Vector<F, N>],
     inner: usize,
     lanes: usize,
 ) {
@@ -3471,11 +3472,11 @@ pub fn ssm_angle<R: Runtime, E: FloatElem>(
         ));
     }
     let inner = n / heads;
-    let line = line_size_for::<R, E>(theta.client(), inner);
+    let line = line_size_for::<E>(theta.client(), inner);
     let (count, dim) = launch_1d(theta.client(), n / line, line);
     let two_pi = 2.0 * core::f32::consts::PI;
     unsafe {
-        ssm_angle_kernel::launch_unchecked::<E, R>(
+        ssm_angle_kernel::launch_unchecked::<E>(
             theta.client(),
             count,
             dim,
@@ -3510,11 +3511,11 @@ pub fn ssm_angle_backward<R: Runtime, E: FloatElem>(
         return Ok((d_dt, d_theta, has_prev.then(|| grad.clone())));
     }
     let inner = n / heads;
-    let line = line_size_for::<R, E>(grad.client(), inner);
+    let line = line_size_for::<E>(grad.client(), inner);
     let partial = Tensor::empty(theta.shape().clone(), theta.device());
     let (count, dim) = launch_1d(grad.client(), n / line, line);
     unsafe {
-        ssm_angle_backward_kernel::launch_unchecked::<E, R>(
+        ssm_angle_backward_kernel::launch_unchecked::<E>(
             grad.client(),
             count,
             dim,
@@ -3551,12 +3552,12 @@ pub fn ssm_angle_backward<R: Runtime, E: FloatElem>(
 /// Packed rather than three tensors because a tape node has one output, and
 /// [`ssm_state_update`] reads them packed — so nothing has to slice them apart.
 #[cube(launch_unchecked)]
-fn ssm_coefficients_kernel<F: Float + CubeElement>(
-    a_log: &Array<F>,
-    dt: &Array<F>,
-    lambda: &Array<F>,
-    reset: &Array<F>,
-    out: &mut Array<F>,
+fn ssm_coefficients_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    a_log: &[F],
+    dt: &[F],
+    lambda: &[F],
+    reset: &[F],
+    out: &mut [F],
     heads: usize,
     lanes: usize,
     #[comptime] has_reset: bool,
@@ -3580,15 +3581,15 @@ fn ssm_coefficients_kernel<F: Float + CubeElement>(
 /// The adjoint of [`ssm_coefficients_kernel`]. `a_log`'s share comes out per
 /// `(batch, head)` for the caller to sum over the batch.
 #[cube(launch_unchecked)]
-fn ssm_coefficients_backward_kernel<F: Float + CubeElement>(
-    grad: &Array<F>,
-    a_log: &Array<F>,
-    dt: &Array<F>,
-    lambda: &Array<F>,
-    reset: &Array<F>,
-    d_dt: &mut Array<F>,
-    d_lambda: &mut Array<F>,
-    d_a_partial: &mut Array<F>,
+fn ssm_coefficients_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    grad: &[F],
+    a_log: &[F],
+    dt: &[F],
+    lambda: &[F],
+    reset: &[F],
+    d_dt: &mut [F],
+    d_lambda: &mut [F],
+    d_a_partial: &mut [F],
     heads: usize,
     lanes: usize,
     #[comptime] has_reset: bool,
@@ -3656,7 +3657,7 @@ pub fn ssm_coefficients<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(dt.client(), lanes, 4);
     unsafe {
-        ssm_coefficients_kernel::launch_unchecked::<E, R>(
+        ssm_coefficients_kernel::launch_unchecked::<E>(
             dt.client(),
             count,
             dim,
@@ -3693,7 +3694,7 @@ pub fn ssm_coefficients_backward<R: Runtime, E: FloatElem>(
     let partial = Tensor::<R, E>::empty(Shape::new(vec![lanes]), dt.device());
     let (count, dim) = launch_1d(dt.client(), lanes, 8);
     unsafe {
-        ssm_coefficients_backward_kernel::launch_unchecked::<E, R>(
+        ssm_coefficients_backward_kernel::launch_unchecked::<E>(
             dt.client(),
             count,
             dim,
@@ -3728,9 +3729,9 @@ pub fn ssm_coefficients_backward<R: Runtime, E: FloatElem>(
 /// three copies to move one band of numbers. The training step of a Mamba-3 layer
 /// slices eighteen times, so it was paying about fifty launches for it.
 #[cube(launch_unchecked)]
-fn slice_backward_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    out: &mut Array<Vector<F, N>>,
+fn slice_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    out: &mut [Vector<F, N>],
     inner: usize,
     axis_len: usize,
     len: usize,
@@ -3774,10 +3775,10 @@ pub fn slice_backward<R: Runtime, E: FloatElem>(
     let inner = full.inner(axis);
     let axis_len = full.dim(axis);
     let len = grad.shape().dim(axis);
-    let line = line_size_for::<R, E>(grad.client(), inner);
+    let line = line_size_for::<E>(grad.client(), inner);
     let (count, dim) = launch_1d(grad.client(), n / line, line);
     unsafe {
-        slice_backward_kernel::launch_unchecked::<E, R>(
+        slice_backward_kernel::launch_unchecked::<E>(
             grad.client(),
             count,
             dim,
@@ -3814,9 +3815,9 @@ pub fn slice_backward<R: Runtime, E: FloatElem>(
 /// `1 / loss_scale` here, so a scaled gradient that is finite never
 /// overflows the squares. `1.0` is exactly today's arithmetic
 /// (`v * 1.0` is the identity, bit for bit) with the same launch count.
-fn sum_squares_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    out: &mut Array<F>,
+fn sum_squares_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    out: &mut [F],
     lines: usize,
     groups: usize,
     offset: usize,
@@ -3831,10 +3832,10 @@ fn sum_squares_kernel<F: Float + CubeElement, N: Size>(
             acc += g * g;
             i += groups;
         }
-        let mut total = acc[0];
+        let mut total = acc.extract(0usize);
         #[unroll]
         for lane in 1..N::value() {
-            total += acc[lane];
+            total += acc.extract(lane);
         }
         out[offset + ABSOLUTE_POS] = total;
     }
@@ -3849,9 +3850,9 @@ fn sum_squares_kernel<F: Float + CubeElement, N: Size>(
 /// max_norm / (sqrt(sum_squares[0]) + 1e-6))`. `unscaled = false` is exactly
 /// today's kernel, launch for launch.
 #[cube(launch_unchecked)]
-fn clip_factor_kernel<F: Float + CubeElement>(
-    sum_squares: &Array<F>,
-    out: &mut Array<F>,
+fn clip_factor_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    sum_squares: &[F],
+    out: &mut [F],
     max_norm: F,
     scale: F,
     #[comptime] clipping: bool,
@@ -3931,7 +3932,7 @@ fn clip_factor_impl<R: Runtime, E: FloatElem>(
     let out = Tensor::empty(Shape::new(vec![1]), sum_squares.device());
     let (count, dim) = launch_1d(sum_squares.client(), 1, 4);
     unsafe {
-        clip_factor_kernel::launch_unchecked::<E, R>(
+        clip_factor_kernel::launch_unchecked::<E>(
             sum_squares.client(),
             count,
             dim,
@@ -3972,11 +3973,11 @@ pub const GUARD_FINITE_MAX: f32 = 3.0e38;
 /// before any branch; the branches below select between locals only, and
 /// every launch goes through [`launch_1d`].
 #[cube(launch_unchecked)]
-fn guard_apply_kernel<F: Float + CubeElement>(
-    loss: &Array<F>,
-    sum_squares: &Array<F>,
-    apply: &mut Array<F>,
-    counter: &mut Array<u32>,
+fn guard_apply_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    loss: &[F],
+    sum_squares: &[F],
+    apply: &mut [F],
+    counter: &mut [u32],
 ) {
     if ABSOLUTE_POS < 1 {
         let l = loss[0];
@@ -4033,7 +4034,7 @@ pub fn guard_apply<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(loss.client(), 1, 1);
     unsafe {
-        guard_apply_kernel::launch_unchecked::<E, R>(
+        guard_apply_kernel::launch_unchecked::<E>(
             loss.client(),
             count,
             dim,
@@ -4055,10 +4056,10 @@ pub fn guard_apply<R: Runtime, E: FloatElem>(
 /// would break the kernel budget. One launch through [`launch_1d`], three array
 /// bindings. No device read.
 #[cube(launch_unchecked)]
-fn pack_scale_apply_kernel<F: Float + CubeElement>(
-    factor: &Array<F>,
-    apply: &Array<F>,
-    combined: &mut Array<F>,
+fn pack_scale_apply_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    factor: &[F],
+    apply: &[F],
+    combined: &mut [F],
 ) {
     if ABSOLUTE_POS < 1 {
         let f = factor[0];
@@ -4083,7 +4084,7 @@ pub fn pack_scale_apply<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(factor.client(), 1, 1);
     unsafe {
-        pack_scale_apply_kernel::launch_unchecked::<E, R>(
+        pack_scale_apply_kernel::launch_unchecked::<E>(
             factor.client(),
             count,
             dim,
@@ -4106,13 +4107,13 @@ pub fn pack_scale_apply<R: Runtime, E: FloatElem>(
 /// bindings, the same as [`adamw_kernel`]: the flag is packed into `scale`
 /// rather than a new binding.
 #[cube(launch_unchecked)]
-fn adamw_kernel_gated<F: Float + CubeElement, N: Size>(
-    param: &Array<Vector<F, N>>,
-    grad: &Array<Vector<F, N>>,
-    m: &mut Array<Vector<F, N>>,
-    v: &mut Array<Vector<F, N>>,
-    out: &mut Array<Vector<F, N>>,
-    scale: &Array<F>,
+fn adamw_kernel_gated<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    param: &[Vector<F, N>],
+    grad: &[Vector<F, N>],
+    m: &mut [Vector<F, N>],
+    v: &mut [Vector<F, N>],
+    out: &mut [Vector<F, N>],
+    scale: &[F],
     beta1: F,
     beta2: F,
     one_minus_beta1: F,
@@ -4177,10 +4178,10 @@ pub fn adamw_step_gated<R: Runtime, E: FloatElem>(
     if n == 0 {
         return out;
     }
-    let line = line_size_for::<R, E>(param.client(), n);
+    let line = line_size_for::<E>(param.client(), n);
     let (count, dim) = launch_1d(param.client(), n / line, line);
     unsafe {
-        adamw_kernel_gated::launch_unchecked::<E, R>(
+        adamw_kernel_gated::launch_unchecked::<E>(
             param.client(),
             count,
             dim,
@@ -4214,42 +4215,42 @@ pub fn adamw_step_gated<R: Runtime, E: FloatElem>(
 /// ungated path.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn adamw_multi_kernel_gated<F: Float + CubeElement>(
-    p0: &mut Array<F>,
-    g0: &Array<F>,
-    m0: &mut Array<F>,
-    v0: &mut Array<F>,
-    p1: &mut Array<F>,
-    g1: &Array<F>,
-    m1: &mut Array<F>,
-    v1: &mut Array<F>,
-    p2: &mut Array<F>,
-    g2: &Array<F>,
-    m2: &mut Array<F>,
-    v2: &mut Array<F>,
-    p3: &mut Array<F>,
-    g3: &Array<F>,
-    m3: &mut Array<F>,
-    v3: &mut Array<F>,
-    p4: &mut Array<F>,
-    g4: &Array<F>,
-    m4: &mut Array<F>,
-    v4: &mut Array<F>,
-    p5: &mut Array<F>,
-    g5: &Array<F>,
-    m5: &mut Array<F>,
-    v5: &mut Array<F>,
-    p6: &mut Array<F>,
-    g6: &Array<F>,
-    m6: &mut Array<F>,
-    v6: &mut Array<F>,
-    p7: &mut Array<F>,
-    g7: &Array<F>,
-    m7: &mut Array<F>,
-    v7: &mut Array<F>,
-    lens: &Array<u32>,
-    decay: &Array<F>,
-    scale: &Array<F>,
+fn adamw_multi_kernel_gated<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    p0: &mut [F],
+    g0: &[F],
+    m0: &mut [F],
+    v0: &mut [F],
+    p1: &mut [F],
+    g1: &[F],
+    m1: &mut [F],
+    v1: &mut [F],
+    p2: &mut [F],
+    g2: &[F],
+    m2: &mut [F],
+    v2: &mut [F],
+    p3: &mut [F],
+    g3: &[F],
+    m3: &mut [F],
+    v3: &mut [F],
+    p4: &mut [F],
+    g4: &[F],
+    m4: &mut [F],
+    v4: &mut [F],
+    p5: &mut [F],
+    g5: &[F],
+    m5: &mut [F],
+    v5: &mut [F],
+    p6: &mut [F],
+    g6: &[F],
+    m6: &mut [F],
+    v6: &mut [F],
+    p7: &mut [F],
+    g7: &[F],
+    m7: &mut [F],
+    v7: &mut [F],
+    lens: &[u32],
+    decay: &[F],
+    scale: &[F],
     lr: F,
     beta1: F,
     beta2: F,
@@ -4439,18 +4440,18 @@ fn adamw_multi_kernel_gated<F: Float + CubeElement>(
 /// apply-flag packing and the same skip-without-stores rule.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn adamw_multi_narrow_kernel_gated<F: Float + CubeElement>(
-    p0: &mut Array<F>,
-    g0: &Array<F>,
-    m0: &mut Array<F>,
-    v0: &mut Array<F>,
-    p1: &mut Array<F>,
-    g1: &Array<F>,
-    m1: &mut Array<F>,
-    v1: &mut Array<F>,
-    lens: &Array<u32>,
-    decay: &Array<F>,
-    scale: &Array<F>,
+fn adamw_multi_narrow_kernel_gated<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    p0: &mut [F],
+    g0: &[F],
+    m0: &mut [F],
+    v0: &mut [F],
+    p1: &mut [F],
+    g1: &[F],
+    m1: &mut [F],
+    v1: &mut [F],
+    lens: &[u32],
+    decay: &[F],
+    scale: &[F],
     lr: F,
     beta1: F,
     beta2: F,
@@ -4612,8 +4613,8 @@ fn adamw_step_multi_gated_impl<R: Runtime, E: FloatElem>(
         .collect();
     let lens_h = crate::backend::optimizer_table_handle(&device, &lens);
     let decay_h = crate::backend::float_meta_handle::<R, E>(&device, &decays);
-    let lens_arg = || unsafe { ArrayArg::from_raw_parts(lens_h.clone(), width) };
-    let decay_arg = || unsafe { ArrayArg::from_raw_parts(decay_h.clone(), width) };
+    let lens_arg = || unsafe { BufferArg::from_raw_parts(lens_h.clone(), width) };
+    let decay_arg = || unsafe { BufferArg::from_raw_parts(decay_h.clone(), width) };
     let p: Vec<&Tensor<R, E>> = slots
         .iter()
         .map(|s| s.param)
@@ -4646,7 +4647,7 @@ fn adamw_step_multi_gated_impl<R: Runtime, E: FloatElem>(
     let eps = E::from_scalar(step.eps);
     unsafe {
         if width == ADAMW_MULTI_SLOTS {
-            adamw_multi_kernel_gated::launch_unchecked::<E, R>(
+            adamw_multi_kernel_gated::launch_unchecked::<E>(
                 slots[0].param.client(),
                 count,
                 dim,
@@ -4696,7 +4697,7 @@ fn adamw_step_multi_gated_impl<R: Runtime, E: FloatElem>(
                 max_len,
             );
         } else {
-            adamw_multi_narrow_kernel_gated::launch_unchecked::<E, R>(
+            adamw_multi_narrow_kernel_gated::launch_unchecked::<E>(
                 slots[0].param.client(),
                 count,
                 dim,
@@ -4760,12 +4761,12 @@ pub fn sum_squares_into_scaled<R: Runtime, E: FloatElem>(
     if n == 0 {
         return Ok(());
     }
-    let line = line_size_for::<R, E>(input.client(), n);
+    let line = line_size_for::<E>(input.client(), n);
     let lines = n / line;
     let groups = sum_squares_groups(n).min(lines);
     let (count, dim) = launch_1d(input.client(), groups, lines / groups.max(1) * line);
     unsafe {
-        sum_squares_kernel::launch_unchecked::<E, R>(
+        sum_squares_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -4796,7 +4797,7 @@ pub const SUM_SQUARES_MULTI_NARROW_SLOTS: usize = 2;
 /// reduction (task F7B item B4); `1.0` is exactly today's arithmetic.
 #[cube]
 fn sumsq_slot<F: Float>(
-    input: &Array<F>,
+    input: &[F],
     n: usize,
     groups: usize,
     pos: usize,
@@ -4819,17 +4820,17 @@ fn sumsq_slot<F: Float>(
 /// partial-buffer offsets. Unit `pos` covers partial `pos` of every slot with
 /// at least that many groups. `max_groups` is the widest slot's group count.
 #[cube(launch_unchecked)]
-fn sum_squares_multi_kernel<F: Float + CubeElement>(
-    in0: &Array<F>,
-    in1: &Array<F>,
-    in2: &Array<F>,
-    in3: &Array<F>,
-    in4: &Array<F>,
-    in5: &Array<F>,
-    in6: &Array<F>,
-    in7: &Array<F>,
-    out: &mut Array<F>,
-    meta: &Array<u32>,
+fn sum_squares_multi_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    in0: &[F],
+    in1: &[F],
+    in2: &[F],
+    in3: &[F],
+    in4: &[F],
+    in5: &[F],
+    in6: &[F],
+    in7: &[F],
+    out: &mut [F],
+    meta: &[u32],
     max_groups: u32,
     inv_scale: F,
 ) {
@@ -4887,11 +4888,11 @@ fn sum_squares_multi_kernel<F: Float + CubeElement>(
 
 /// [`sum_squares_multi_kernel`] with 2 slots for devices with few bindings.
 #[cube(launch_unchecked)]
-fn sum_squares_multi_narrow_kernel<F: Float + CubeElement>(
-    in0: &Array<F>,
-    in1: &Array<F>,
-    out: &mut Array<F>,
-    meta: &Array<u32>,
+fn sum_squares_multi_narrow_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    in0: &[F],
+    in1: &[F],
+    out: &mut [F],
+    meta: &[u32],
     max_groups: u32,
     inv_scale: F,
 ) {
@@ -5046,13 +5047,13 @@ fn sum_squares_multi_impl<R: Runtime, E: FloatElem>(
     meta.extend(&offsets);
     // The table describes the chunk's shapes only: kept on the device.
     let meta_h = crate::backend::optimizer_table_handle(&device, &meta);
-    let meta_arg = || unsafe { ArrayArg::from_raw_parts(meta_h.clone(), 3 * width) };
+    let meta_arg = || unsafe { BufferArg::from_raw_parts(meta_h.clone(), 3 * width) };
     let _op = crate::backend::tally_op_scope("sum_squares_multi");
     let avg_work = ns.iter().sum::<u32>() / max_groups.max(1);
     let (count, dim) = launch_1d(inputs[0].client(), max_groups as usize, avg_work as usize);
     unsafe {
         if width == SUM_SQUARES_MULTI_SLOTS {
-            sum_squares_multi_kernel::launch_unchecked::<E, R>(
+            sum_squares_multi_kernel::launch_unchecked::<E>(
                 inputs[0].client(),
                 count,
                 dim,
@@ -5070,7 +5071,7 @@ fn sum_squares_multi_impl<R: Runtime, E: FloatElem>(
                 E::from_scalar(inv_scale),
             );
         } else {
-            sum_squares_multi_narrow_kernel::launch_unchecked::<E, R>(
+            sum_squares_multi_narrow_kernel::launch_unchecked::<E>(
                 inputs[0].client(),
                 count,
                 dim,
@@ -5106,11 +5107,11 @@ fn sum_squares_multi_impl<R: Runtime, E: FloatElem>(
 /// the layout the following batched matmul wants and no permutation is needed on
 /// either side of it.
 #[cube(launch_unchecked)]
-fn ssd_band_kernel<F: Float + CubeElement>(
-    acum: &Array<F>,
-    w: &Array<F>,
-    g: &Array<F>,
-    out: &mut Array<F>,
+fn ssd_band_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    acum: &[F],
+    w: &[F],
+    g: &[F],
+    out: &mut [F],
     chunk: usize,
     floor: F,
 ) {
@@ -5144,14 +5145,14 @@ fn ssd_band_kernel<F: Float + CubeElement>(
 /// the row sum at `t = u` minus the column sum at `s = u`. The weights are simpler:
 /// `w[u]` sees the strictly-lower part of column `u` and `g[u]` sees one element.
 #[cube(launch_unchecked)]
-fn ssd_band_backward_kernel<F: Float + CubeElement>(
-    grad: &Array<F>,
-    acum: &Array<F>,
-    w: &Array<F>,
-    g: &Array<F>,
-    d_acum: &mut Array<F>,
-    d_w: &mut Array<F>,
-    d_g: &mut Array<F>,
+fn ssd_band_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    grad: &[F],
+    acum: &[F],
+    w: &[F],
+    g: &[F],
+    d_acum: &mut [F],
+    d_w: &mut [F],
+    d_g: &mut [F],
     chunk: usize,
     floor: F,
 ) {
@@ -5227,7 +5228,7 @@ pub fn ssd_band<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(acum.client(), out.len(), 6);
     unsafe {
-        ssd_band_kernel::launch_unchecked::<E, R>(
+        ssd_band_kernel::launch_unchecked::<E>(
             acum.client(),
             count,
             dim,
@@ -5262,7 +5263,7 @@ pub fn ssd_band_backward<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(acum.client(), d_acum.len(), 12 * chunk);
     unsafe {
-        ssd_band_backward_kernel::launch_unchecked::<E, R>(
+        ssd_band_backward_kernel::launch_unchecked::<E>(
             acum.client(),
             count,
             dim,
@@ -5348,12 +5349,12 @@ fn decay_meta<R: Runtime, E: FloatElem>(
 /// broadcast along the trailing axis, which a vector load cannot express, and the
 /// tensors involved are chunk-counted — the win here is dispatches, not bandwidth.
 #[cube(launch_unchecked)]
-fn exp_decay_kernel<F: Float + CubeElement>(
-    a: &Array<F>,
-    b: &Array<F>,
-    m: &Array<F>,
-    out: &mut Array<F>,
-    meta: &Array<u32>,
+fn exp_decay_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    a: &[F],
+    b: &[F],
+    m: &[F],
+    out: &mut [F],
+    meta: &[u32],
     rank: usize,
     floor: F,
     #[comptime] has_b: bool,
@@ -5393,15 +5394,15 @@ fn exp_decay_kernel<F: Float + CubeElement>(
 /// clamp's own derivative — one strictly inside `(floor, 0)` and zero outside,
 /// the convention `Var::clamp` uses. `d/dm = g * exp(clamp(a - b))`.
 #[cube(launch_unchecked)]
-fn exp_decay_backward_kernel<F: Float + CubeElement>(
-    grad: &Array<F>,
-    a: &Array<F>,
-    b: &Array<F>,
-    m: &Array<F>,
-    d_a: &mut Array<F>,
-    d_b: &mut Array<F>,
-    d_m: &mut Array<F>,
-    meta: &Array<u32>,
+fn exp_decay_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    grad: &[F],
+    a: &[F],
+    b: &[F],
+    m: &[F],
+    d_a: &mut [F],
+    d_b: &mut [F],
+    d_m: &mut [F],
+    meta: &[u32],
     rank: usize,
     floor: F,
     #[comptime] has_b: bool,
@@ -5468,7 +5469,7 @@ pub fn exp_decay<R: Runtime, E: FloatElem>(
     let meta_handle = crate::backend::meta_handle(a.device(), &meta);
     let (count, dim) = launch_1d(a.client(), n, rank * 2);
     unsafe {
-        exp_decay_kernel::launch_unchecked::<E, R>(
+        exp_decay_kernel::launch_unchecked::<E>(
             a.client(),
             count,
             dim,
@@ -5476,7 +5477,7 @@ pub fn exp_decay<R: Runtime, E: FloatElem>(
             b.unwrap_or(&placeholder).arg(),
             m.unwrap_or(&placeholder).arg(),
             out.arg(),
-            ArrayArg::from_raw_parts(meta_handle, meta.len()),
+            BufferArg::from_raw_parts(meta_handle, meta.len()),
             rank,
             E::from_scalar(floor),
             b.is_some(),
@@ -5514,7 +5515,7 @@ pub fn exp_decay_backward<R: Runtime, E: FloatElem>(
     let meta_handle = crate::backend::meta_handle(a.device(), &meta);
     let (count, dim) = launch_1d(a.client(), n, rank * 2);
     unsafe {
-        exp_decay_backward_kernel::launch_unchecked::<E, R>(
+        exp_decay_backward_kernel::launch_unchecked::<E>(
             a.client(),
             count,
             dim,
@@ -5525,7 +5526,7 @@ pub fn exp_decay_backward<R: Runtime, E: FloatElem>(
             d_a.as_ref().unwrap_or(&placeholder).arg(),
             d_b.as_ref().unwrap_or(&placeholder).arg(),
             d_m.as_ref().unwrap_or(&placeholder).arg(),
-            ArrayArg::from_raw_parts(meta_handle, meta.len()),
+            BufferArg::from_raw_parts(meta_handle, meta.len()),
             rank,
             E::from_scalar(floor),
             b.is_some(),
@@ -5550,11 +5551,11 @@ pub fn exp_decay_backward<R: Runtime, E: FloatElem>(
 /// — about seven launches to produce two tensors the size of `dt`; the shift is
 /// read directly here instead of materialised.
 #[cube(launch_unchecked)]
-fn trapezoid_weights_kernel<F: Float + CubeElement>(
-    lambda: &Array<F>,
-    dt: &Array<F>,
-    g: &mut Array<F>,
-    w: &mut Array<F>,
+fn trapezoid_weights_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    lambda: &[F],
+    dt: &[F],
+    g: &mut [F],
+    w: &mut [F],
     inner: usize,
     seq: usize,
 ) {
@@ -5580,13 +5581,13 @@ fn trapezoid_weights_kernel<F: Float + CubeElement>(
 // make the whole test runtime and defeat the specialisation.
 #[allow(clippy::collapsible_if)]
 #[cube(launch_unchecked)]
-fn trapezoid_weights_backward_kernel<F: Float + CubeElement>(
-    grad_g: &Array<F>,
-    grad_w: &Array<F>,
-    lambda: &Array<F>,
-    dt: &Array<F>,
-    d_lambda: &mut Array<F>,
-    d_dt: &mut Array<F>,
+fn trapezoid_weights_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    grad_g: &[F],
+    grad_w: &[F],
+    lambda: &[F],
+    dt: &[F],
+    d_lambda: &mut [F],
+    d_dt: &mut [F],
     inner: usize,
     seq: usize,
     #[comptime] has_g: bool,
@@ -5639,7 +5640,7 @@ pub fn trapezoid_weights<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(lambda.client(), n, 4);
     unsafe {
-        trapezoid_weights_kernel::launch_unchecked::<E, R>(
+        trapezoid_weights_kernel::launch_unchecked::<E>(
             lambda.client(),
             count,
             dim,
@@ -5671,7 +5672,7 @@ pub fn trapezoid_weights_backward<R: Runtime, E: FloatElem>(
     let placeholder = Tensor::<R, E>::empty(Shape::new(vec![1]), lambda.device());
     let (count, dim) = launch_1d(lambda.client(), n, 6);
     unsafe {
-        trapezoid_weights_backward_kernel::launch_unchecked::<E, R>(
+        trapezoid_weights_backward_kernel::launch_unchecked::<E>(
             lambda.client(),
             count,
             dim,
@@ -5701,11 +5702,11 @@ pub fn trapezoid_weights_backward<R: Runtime, E: FloatElem>(
 /// `lse` is written out alongside the loss because the backward pass rebuilds the
 /// softmax from it — two `[rows]` vectors instead of a logits-sized activation.
 #[cube(launch_unchecked)]
-fn cross_entropy_rows_kernel<F: Float + CubeElement>(
-    logits: &Array<F>,
-    ids: &Array<u32>,
-    loss: &mut Array<F>,
-    lse_out: &mut Array<F>,
+fn cross_entropy_rows_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    logits: &[F],
+    ids: &[u32],
+    loss: &mut [F],
+    lse_out: &mut [F],
     classes: usize,
     rows: usize,
     smoothing: F,
@@ -5744,11 +5745,11 @@ fn cross_entropy_rows_kernel<F: Float + CubeElement>(
 /// GPU. Lanes stride the row, the reductions are `plane_max` / `plane_sum`, and
 /// only lane zero's writes are divergent.
 #[cube(launch_unchecked)]
-fn cross_entropy_rows_plane_kernel<F: Float + CubeElement>(
-    logits: &Array<F>,
-    ids: &Array<u32>,
-    loss: &mut Array<F>,
-    lse_out: &mut Array<F>,
+fn cross_entropy_rows_plane_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    logits: &[F],
+    ids: &[u32],
+    loss: &mut [F],
+    lse_out: &mut [F],
     classes: usize,
     rows: usize,
     smoothing: F,
@@ -5805,12 +5806,12 @@ fn cross_entropy_rows_plane_kernel<F: Float + CubeElement>(
 /// with the softmax rebuilt from the saved log-sum-exp. Nothing here is the dense
 /// one-hot that differentiating `take_along_last` materialises.
 #[cube(launch_unchecked)]
-fn cross_entropy_rows_backward_kernel<F: Float + CubeElement>(
-    grad: &Array<F>,
-    logits: &Array<F>,
-    ids: &Array<u32>,
-    lse: &Array<F>,
-    d_logits: &mut Array<F>,
+fn cross_entropy_rows_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    grad: &[F],
+    logits: &[F],
+    ids: &[u32],
+    lse: &[F],
+    d_logits: &mut [F],
     classes: usize,
     smoothing: F,
     inv_classes: F,
@@ -5854,9 +5855,9 @@ pub fn cross_entropy_rows<R: Runtime, E: FloatElem>(
         return Ok((loss, lse));
     }
     let smooth = smoothing > 0.0;
-    if let Some((count, cube_dim)) = plane_per_row::<R>(logits.client(), rows) {
+    if let Some((count, cube_dim)) = plane_per_row(logits.client(), rows) {
         unsafe {
-            cross_entropy_rows_plane_kernel::launch_unchecked::<E, R>(
+            cross_entropy_rows_plane_kernel::launch_unchecked::<E>(
                 logits.client(),
                 count,
                 cube_dim,
@@ -5876,7 +5877,7 @@ pub fn cross_entropy_rows<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(logits.client(), rows, classes);
     unsafe {
-        cross_entropy_rows_kernel::launch_unchecked::<E, R>(
+        cross_entropy_rows_kernel::launch_unchecked::<E>(
             logits.client(),
             count,
             dim,
@@ -5910,7 +5911,7 @@ pub fn cross_entropy_rows_backward<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(logits.client(), n, 4);
     unsafe {
-        cross_entropy_rows_backward_kernel::launch_unchecked::<E, R>(
+        cross_entropy_rows_backward_kernel::launch_unchecked::<E>(
             logits.client(),
             count,
             dim,
@@ -5951,12 +5952,12 @@ pub fn cross_entropy_rows_backward<R: Runtime, E: FloatElem>(
 /// `ratio` is written out as well because both the adjoint and the KL diagnostic
 /// need it, and recomputing `exp` is cheaper than keeping the chain that made it.
 #[cube(launch_unchecked)]
-fn ppo_surrogate_kernel<F: Float + CubeElement>(
-    chosen: &Array<F>,
-    old: &Array<F>,
-    advantages: &Array<F>,
-    surrogate: &mut Array<F>,
-    ratio_out: &mut Array<F>,
+fn ppo_surrogate_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    chosen: &[F],
+    old: &[F],
+    advantages: &[F],
+    surrogate: &mut [F],
+    ratio_out: &mut [F],
     lo: F,
     hi: F,
 ) {
@@ -5977,11 +5978,11 @@ fn ppo_surrogate_kernel<F: Float + CubeElement>(
 /// mask — zero outside the trust region, and strict at both edges, as `Var::clamp`
 /// is. That mask is why the update stops: past the edge the ratio has no gradient.
 #[cube(launch_unchecked)]
-fn ppo_surrogate_backward_kernel<F: Float + CubeElement>(
-    grad: &Array<F>,
-    ratio: &Array<F>,
-    advantages: &Array<F>,
-    d_chosen: &mut Array<F>,
+fn ppo_surrogate_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    grad: &[F],
+    ratio: &[F],
+    advantages: &[F],
+    d_chosen: &mut [F],
     lo: F,
     hi: F,
 ) {
@@ -6001,11 +6002,11 @@ fn ppo_surrogate_backward_kernel<F: Float + CubeElement>(
 /// One position of the critic's loss: the squared error, optionally the larger of it
 /// and the error the clipped estimate would have made.
 #[cube(launch_unchecked)]
-fn ppo_value_kernel<F: Float + CubeElement>(
-    value: &Array<F>,
-    returns: &Array<F>,
-    old: &Array<F>,
-    out: &mut Array<F>,
+fn ppo_value_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    value: &[F],
+    returns: &[F],
+    old: &[F],
+    out: &mut [F],
     eps: F,
     #[comptime] clip: bool,
 ) {
@@ -6030,12 +6031,12 @@ fn ppo_value_kernel<F: Float + CubeElement>(
 /// The clipped square wins a tie, as `Var::maximum` does — the opposite convention
 /// to `minimum` above, which is why neither is inferred here.
 #[cube(launch_unchecked)]
-fn ppo_value_backward_kernel<F: Float + CubeElement>(
-    grad: &Array<F>,
-    value: &Array<F>,
-    returns: &Array<F>,
-    old: &Array<F>,
-    d_value: &mut Array<F>,
+fn ppo_value_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    grad: &[F],
+    value: &[F],
+    returns: &[F],
+    old: &[F],
+    d_value: &mut [F],
     eps: F,
     #[comptime] clip: bool,
 ) {
@@ -6070,12 +6071,12 @@ fn ppo_value_backward_kernel<F: Float + CubeElement>(
 /// every `r`, zero exactly when the policies agree — and `clipped` marks the
 /// positions whose ratio left the trust region.
 #[cube(launch_unchecked)]
-fn ppo_diagnostics_kernel<F: Float + CubeElement>(
-    chosen: &Array<F>,
-    old: &Array<F>,
-    ratio: &Array<F>,
-    kl: &mut Array<F>,
-    clipped: &mut Array<F>,
+fn ppo_diagnostics_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    chosen: &[F],
+    old: &[F],
+    ratio: &[F],
+    kl: &mut [F],
+    clipped: &mut [F],
     eps: F,
 ) {
     if ABSOLUTE_POS < kl.len() {
@@ -6120,7 +6121,7 @@ pub fn ppo_surrogate<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(chosen.client(), rows, 8);
     unsafe {
-        ppo_surrogate_kernel::launch_unchecked::<E, R>(
+        ppo_surrogate_kernel::launch_unchecked::<E>(
             chosen.client(),
             count,
             dim,
@@ -6154,7 +6155,7 @@ pub fn ppo_surrogate_backward<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(ratio.client(), rows, 8);
     unsafe {
-        ppo_surrogate_backward_kernel::launch_unchecked::<E, R>(
+        ppo_surrogate_backward_kernel::launch_unchecked::<E>(
             ratio.client(),
             count,
             dim,
@@ -6188,7 +6189,7 @@ pub fn ppo_value_loss<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(value.client(), rows, 8);
     unsafe {
-        ppo_value_kernel::launch_unchecked::<E, R>(
+        ppo_value_kernel::launch_unchecked::<E>(
             value.client(),
             count,
             dim,
@@ -6227,7 +6228,7 @@ pub fn ppo_value_loss_backward<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(value.client(), rows, 8);
     unsafe {
-        ppo_value_backward_kernel::launch_unchecked::<E, R>(
+        ppo_value_backward_kernel::launch_unchecked::<E>(
             value.client(),
             count,
             dim,
@@ -6259,7 +6260,7 @@ pub fn ppo_diagnostics<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(chosen.client(), rows, 8);
     unsafe {
-        ppo_diagnostics_kernel::launch_unchecked::<E, R>(
+        ppo_diagnostics_kernel::launch_unchecked::<E>(
             chosen.client(),
             count,
             dim,

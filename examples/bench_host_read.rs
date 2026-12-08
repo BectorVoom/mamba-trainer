@@ -64,7 +64,7 @@ fn main() -> Result<()> {
 
         let started = Instant::now();
         for _ in 0..INNER {
-            std::hint::black_box(client.read(handles.clone()));
+            std::hint::black_box(client.read(handles.clone()).expect("batch read"));
         }
         batched = batched.min(started.elapsed());
 

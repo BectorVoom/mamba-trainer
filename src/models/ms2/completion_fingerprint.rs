@@ -51,7 +51,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 use serde::{Deserialize, Serialize};
 
 use crate::autograd::Var;

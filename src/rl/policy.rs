@@ -34,7 +34,7 @@
 
 use std::collections::BTreeMap;
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::{Device, FloatElem};
@@ -74,7 +74,7 @@ impl<R: Runtime, E: FloatElem> PolicyOutput<R, E> {
     /// ```no_run
     /// # use mamba3::prelude::*;
     /// # use mamba3::distributions::Distribution;
-    /// # fn go<R: cubecl::prelude::Runtime>(out: &mamba3::rl::PolicyOutput<R, f32>,
+    /// # fn go<R: cubecl_runtime::runtime::Runtime>(out: &mamba3::rl::PolicyOutput<R, f32>,
     /// #        actions: &mamba3::tensor::ops::index::IdTensor<R>) -> Result<()> {
     /// let policy = out.distribution()?;
     /// let log_prob = policy.log_prob_ids(actions)?;

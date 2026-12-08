@@ -7,7 +7,7 @@
 
 use mamba3::autograd::Var;
 use mamba3::backend::{Device, FloatElem};
-use mamba3::cubecl::prelude::Runtime;
+use mamba3::backends::Runtime;
 use mamba3::error::Result;
 use mamba3::nn::{
     Initializer, Linear, LinearConfig, Module, ModuleVisitor, Param, RmsNorm, RmsNormConfig,

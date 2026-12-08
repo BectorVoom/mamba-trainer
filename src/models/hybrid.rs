@@ -16,7 +16,7 @@
 //!     .unwrap();
 //! ```
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::{Device, FloatElem};

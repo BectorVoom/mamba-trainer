@@ -65,6 +65,7 @@
 #![allow(clippy::manual_range_contains, clippy::manual_is_multiple_of)]
 #![allow(clippy::manual_checked_ops)]
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d_spans};
@@ -81,9 +82,9 @@ use crate::tensor::ops::index::IdTensor;
 
 /// One guarded full-buffer read.
 #[cube]
-fn ms2_pack_slot(buf: &Array<u32>, base: u32, idx: u32) -> u32 {
+fn ms2_pack_slot(buf: &[u32], base: u32, idx: u32) -> u32 {
     let addr = base + idx;
-    let mut out: u32 = 0u32;
+    let mut out = 0u32;
     if (addr as usize) < buf.len() {
         out = buf[addr as usize];
     }
@@ -92,7 +93,7 @@ fn ms2_pack_slot(buf: &Array<u32>, base: u32, idx: u32) -> u32 {
 
 /// One guarded full-buffer write.
 #[cube]
-fn ms2_pack_put(buf: &mut Array<u32>, base: u32, idx: u32, value: u32) {
+fn ms2_pack_put(buf: &mut [u32], base: u32, idx: u32, value: u32) {
     let addr = base + idx;
     if (addr as usize) < buf.len() {
         buf[addr as usize] = value;
@@ -111,7 +112,7 @@ fn ms2_pack_put(buf: &mut Array<u32>, base: u32, idx: u32, value: u32) {
 /// deliberately not implemented in the kernel.
 #[cube]
 fn ms2_pack_eligible(status: u32, bits: u32, use_graph: u32, bad: u32) -> u32 {
-    let mut e: u32 = 1u32;
+    let mut e = 1u32;
     if status & 1u32 == 0u32 {
         e = 0u32;
     }
@@ -145,12 +146,12 @@ fn ms2_pack_eligible(status: u32, bits: u32, use_graph: u32, bad: u32) -> u32 {
 #[allow(clippy::too_many_arguments)]
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
-fn ms2_rank_kernel<F: Float + CubeElement>(
-    actions: &Array<u32>,
-    identity: &Array<u32>,
-    scores: &Array<f32>,
-    rerank: &Array<F>,
-    rank_out: &mut Array<u32>,
+fn ms2_rank_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    actions: &[u32],
+    identity: &[u32],
+    scores: &[f32],
+    rerank: &[F],
+    rank_out: &mut [u32],
     record_stride: u32,
     len_field: u32,
     per_spectrum: u32,
@@ -172,15 +173,15 @@ fn ms2_rank_kernel<F: Float + CubeElement>(
         // The ranking score is the f32 sum of the f32-widened terms on every
         // neural dtype, equal to the host `pack`'s arithmetic (spec §4.4):
         // each term is widened to f32 on load and the sum is f32.
-        let mut trace_v: f32 = 0.0f32;
+        let mut trace_v = 0.0f32;
         if ((record * 2u32) as usize) < scores.len() {
             trace_v = scores[(record * 2u32) as usize];
         }
-        let mut formula_v: f32 = 0.0f32;
+        let mut formula_v = 0.0f32;
         if ((record * 2u32 + 1u32) as usize) < scores.len() {
             formula_v = scores[(record * 2u32 + 1u32) as usize];
         }
-        let mut re_v: f32 = 0.0f32;
+        let mut re_v = 0.0f32;
         if (record as usize) < rerank.len() {
             re_v = f32::cast_from(rerank[record as usize]);
         }
@@ -188,7 +189,7 @@ fn ms2_rank_kernel<F: Float + CubeElement>(
         if use_rerank == 1u32 {
             my = re_v;
         }
-        let mut bad: u32 = 1u32;
+        let mut bad = 1u32;
         if trace_v > -3.0e38_f32
             && trace_v < 3.0e38_f32
             && formula_v > -3.0e38_f32
@@ -199,25 +200,25 @@ fn ms2_rank_kernel<F: Float + CubeElement>(
             bad = 0u32;
         }
         let mine = ms2_pack_eligible(status, bits, use_graph, bad);
-        let mut out_rank: u32 = 4294967295u32;
+        let mut out_rank = 4294967295u32;
         if mine == 1u32 && per_spectrum > 0u32 {
             let base = (record / per_spectrum) * per_spectrum;
-            let mut r: u32 = 0u32;
-            let mut j: u32 = 0u32;
+            let mut r = 0u32;
+            let mut j = 0u32;
             while j < per_spectrum {
                 let other = base + j;
                 let obase = other * record_stride;
                 let st = ms2_pack_slot(actions, obase, len_field + 1u32);
                 let ob = ms2_pack_slot(identity, other * 2u32, 0u32);
-                let mut tv: f32 = 0.0f32;
+                let mut tv = 0.0f32;
                 if ((other * 2u32) as usize) < scores.len() {
                     tv = scores[(other * 2u32) as usize];
                 }
-                let mut fv: f32 = 0.0f32;
+                let mut fv = 0.0f32;
                 if ((other * 2u32 + 1u32) as usize) < scores.len() {
                     fv = scores[(other * 2u32 + 1u32) as usize];
                 }
-                let mut rv: f32 = 0.0f32;
+                let mut rv = 0.0f32;
                 if (other as usize) < rerank.len() {
                     rv = f32::cast_from(rerank[other as usize]);
                 }
@@ -225,7 +226,7 @@ fn ms2_rank_kernel<F: Float + CubeElement>(
                 if use_rerank == 1u32 {
                     s = rv;
                 }
-                let mut sbad: u32 = 1u32;
+                let mut sbad = 1u32;
                 if tv > -3.0e38_f32
                     && tv < 3.0e38_f32
                     && fv > -3.0e38_f32
@@ -352,7 +353,7 @@ pub fn rank<R: Runtime, E: FloatElem>(
     let client = actions.client();
     let (count, dim, span) = launch_1d_spans(client, rows, record_stride);
     unsafe {
-        ms2_rank_kernel::launch_unchecked::<E, R>(
+        ms2_rank_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -384,11 +385,11 @@ pub fn rank<R: Runtime, E: FloatElem>(
 /// resident `top_log_prob` value widened to f32. The gathered `scores`
 /// buffer is always f32, on every neural dtype (spec §4.4).
 #[cube(launch_unchecked)]
-fn ms2_scores_fill_kernel<F: Float + CubeElement>(
-    actions: &Array<u32>,
-    traj_formula: &Array<u32>,
-    top_log_prob: &Array<F>,
-    scores: &mut Array<f32>,
+fn ms2_scores_fill_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    actions: &[u32],
+    traj_formula: &[u32],
+    top_log_prob: &[F],
+    scores: &mut [f32],
     record_stride: u32,
     len_field: u32,
     per_spectrum: u32,
@@ -404,7 +405,7 @@ fn ms2_scores_fill_kernel<F: Float + CubeElement>(
     for pos in start..end {
         let record = pos as u32;
         let abase = record * record_stride;
-        let mut tl: f32 = 0.0f32;
+        let mut tl = 0.0f32;
         if ((abase + len_field + 2u32) as usize) < actions.len() {
             // The trace log-probability rides as f32 bits on every neural
             // dtype: decode as f32 and store unchanged (a direct
@@ -414,7 +415,7 @@ fn ms2_scores_fill_kernel<F: Float + CubeElement>(
                 actions[(abase + len_field + 2u32) as usize],
             );
         }
-        let mut fl: f32 = 0.0f32;
+        let mut fl = 0.0f32;
         let b = record / per_spectrum;
         let k = record % per_spectrum;
         let s = ms2_pack_slot(traj_formula, (b * per_spectrum + k) * 12u32, 0u32);
@@ -521,7 +522,7 @@ pub fn scores_fill<R: Runtime, E: FloatElem>(
     let client = actions.client();
     let (count, dim, span) = launch_1d_spans(client, rows, record_stride);
     unsafe {
-        ms2_scores_fill_kernel::launch_unchecked::<E, R>(
+        ms2_scores_fill_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -546,11 +547,11 @@ pub fn scores_fill<R: Runtime, E: FloatElem>(
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
 fn ms2_record_pack_kernel(
-    actions: &Array<u32>,
-    traj_formula: &Array<u32>,
-    evidence: &Array<u32>,
-    identity: &Array<u32>,
-    record: &mut Array<u32>,
+    actions: &[u32],
+    traj_formula: &[u32],
+    evidence: &[u32],
+    identity: &[u32],
+    record: &mut [u32],
     record_stride: u32,
     steps: u32,
     atoms_cap: u32,
@@ -579,13 +580,13 @@ fn ms2_record_pack_kernel(
         let formula_slot = ms2_pack_slot(traj_formula, tfbase, 0u32);
         let ev_status = ms2_pack_slot(evidence, evbase, 0u32);
         let mut status = status_in;
-        let mut resolution: u32 = 0u32;
+        let mut resolution = 0u32;
         if use_identity == 1u32 {
             let bits = ms2_pack_slot(identity, idbase, 0u32);
             status |= bits;
             resolution = ms2_pack_slot(identity, idbase, 1u32);
         }
-        let mut spectrum: u32 = 0u32;
+        let mut spectrum = 0u32;
         let mut traj: u32 = traj_record;
         if per_spectrum > 0u32 {
             spectrum = traj_record / per_spectrum;
@@ -597,7 +598,7 @@ fn ms2_record_pack_kernel(
         ms2_pack_put(record, out_base, 2u32, length);
         ms2_pack_put(record, out_base, 3u32, formula_row);
         ms2_pack_put(record, out_base, 4u32, formula_slot);
-        let mut e: u32 = 0u32;
+        let mut e = 0u32;
         while e < 10u32 {
             ms2_pack_put(
                 record,
@@ -611,7 +612,7 @@ fn ms2_record_pack_kernel(
         ms2_pack_put(record, out_base, 16u32, ev_status);
         ms2_pack_put(record, out_base, 17u32, resolution);
         ms2_pack_put(record, out_base, 18u32, 0u32);
-        let mut w: u32 = 0u32;
+        let mut w = 0u32;
         while w < steps * 4u32 {
             ms2_pack_put(
                 record,
@@ -621,7 +622,7 @@ fn ms2_record_pack_kernel(
             );
             w += 1u32;
         }
-        let mut v: u32 = 0u32;
+        let mut v = 0u32;
         while v < atoms_cap {
             ms2_pack_put(
                 record,
@@ -736,7 +737,7 @@ pub fn record_pack<R: Runtime>(
     let client = actions.client();
     let (count, dim, span) = launch_1d_spans(client, rows, width);
     unsafe {
-        ms2_record_pack_kernel::launch_unchecked::<R>(
+        ms2_record_pack_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -769,10 +770,10 @@ pub fn record_pack<R: Runtime>(
 /// 1) from `scores [rows, 2]` (always f32). The packed float record is always f32, on
 /// every neural dtype, so device words equal the host `pack` exactly.
 #[cube(launch_unchecked)]
-fn ms2_record_pack_f_kernel<F: Float + CubeElement>(
-    scores: &Array<f32>,
-    rerank: &Array<F>,
-    record_f: &mut Array<f32>,
+fn ms2_record_pack_f_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    scores: &[f32],
+    rerank: &[F],
+    record_f: &mut [f32],
     use_rerank: u32,
     lanes: usize,
     span: usize,
@@ -784,15 +785,15 @@ fn ms2_record_pack_f_kernel<F: Float + CubeElement>(
     }
     for pos in start..end {
         let record = pos as u32;
-        let mut tl: f32 = 0.0f32;
+        let mut tl = 0.0f32;
         if ((record * 2u32) as usize) < scores.len() {
             tl = scores[(record * 2u32) as usize];
         }
-        let mut fl: f32 = 0.0f32;
+        let mut fl = 0.0f32;
         if ((record * 2u32 + 1u32) as usize) < scores.len() {
             fl = scores[(record * 2u32 + 1u32) as usize];
         }
-        let mut rv: f32 = 0.0f32;
+        let mut rv = 0.0f32;
         if (record as usize) < rerank.len() {
             rv = f32::cast_from(rerank[record as usize]);
         }
@@ -860,7 +861,7 @@ pub fn record_pack_f<R: Runtime, E: FloatElem>(
     let client = scores.client();
     let (count, dim, span) = launch_1d_spans(client, rows, WF);
     unsafe {
-        ms2_record_pack_f_kernel::launch_unchecked::<E, R>(
+        ms2_record_pack_f_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -886,12 +887,12 @@ pub fn record_pack_f<R: Runtime, E: FloatElem>(
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
 fn ms2_pack_kernel(
-    rank_in: &Array<u32>,
-    record: &Array<u32>,
-    record_f: &Array<f32>,
-    packed: &mut Array<u32>,
-    packed_f: &mut Array<f32>,
-    returned_count: &mut Array<u32>,
+    rank_in: &[u32],
+    record: &[u32],
+    record_f: &[f32],
+    packed: &mut [u32],
+    packed_f: &mut [f32],
+    returned_count: &mut [u32],
     record_w: u32,
     record_fw: u32,
     per_spectrum: u32,
@@ -906,14 +907,14 @@ fn ms2_pack_kernel(
     }
     for pos in start..end {
         let slot_pos = pos as u32;
-        let mut b: u32 = 0u32;
+        let mut b = 0u32;
         let mut slot_r: u32 = slot_pos;
         if returned > 0u32 {
             b = slot_pos / returned;
             slot_r = slot_pos % returned;
         }
-        let mut found: u32 = 4294967295u32;
-        let mut j: u32 = 0u32;
+        let mut found = 4294967295u32;
+        let mut j = 0u32;
         let base = b * per_spectrum;
         while j < per_spectrum {
             if ms2_pack_slot(rank_in, 0u32, base + j) == slot_r {
@@ -924,7 +925,7 @@ fn ms2_pack_kernel(
         let out_base = slot_pos * record_w;
         let out_fbase = slot_pos * record_fw;
         if found == 4294967295u32 {
-            let mut w: u32 = 0u32;
+            let mut w = 0u32;
             while w < record_w {
                 ms2_pack_put(packed, out_base, w, 0u32);
                 w += 1u32;
@@ -933,7 +934,7 @@ fn ms2_pack_kernel(
             ms2_pack_put(packed, out_base, 1u32, 4294967295u32);
             ms2_pack_put(packed, out_base, 3u32, 4294967295u32);
             ms2_pack_put(packed, out_base, 4u32, 4294967295u32);
-            let mut q: u32 = 0u32;
+            let mut q = 0u32;
             while q < record_fw {
                 let dst = out_fbase + q;
                 if (dst as usize) < packed_f.len() {
@@ -943,16 +944,16 @@ fn ms2_pack_kernel(
             }
         } else {
             let src = (base + found) * record_w;
-            let mut w: u32 = 0u32;
+            let mut w = 0u32;
             while w < record_w {
                 ms2_pack_put(packed, out_base, w, ms2_pack_slot(record, src, w));
                 w += 1u32;
             }
             let src_f = (base + found) * record_fw;
-            let mut q: u32 = 0u32;
+            let mut q = 0u32;
             while q < record_fw {
                 let saddr = src_f + q;
-                let mut v: f32 = 0.0f32;
+                let mut v = 0.0f32;
                 if (saddr as usize) < record_f.len() {
                     v = record_f[saddr as usize];
                 }
@@ -964,8 +965,8 @@ fn ms2_pack_kernel(
             }
         }
         if slot_r == 0u32 {
-            let mut count: u32 = 0u32;
-            let mut k: u32 = 0u32;
+            let mut count = 0u32;
+            let mut k = 0u32;
             while k < per_spectrum {
                 if ms2_pack_slot(rank_in, 0u32, base + k) != 4294967295u32 {
                     count += 1u32;
@@ -1091,7 +1092,7 @@ pub fn pack<R: Runtime>(
     let client = rank_in.client();
     let (count, dim, span) = launch_1d_spans(client, lanes, width);
     unsafe {
-        ms2_pack_kernel::launch_unchecked::<R>(
+        ms2_pack_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -1129,13 +1130,13 @@ pub fn pack<R: Runtime>(
 #[allow(clippy::too_many_arguments)]
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
-fn ms2_pack_evidence_kernel<F: Float + CubeElement>(
-    rank_in: &Array<u32>,
-    evidence: &Array<u32>,
-    traj_slot: &Array<u32>,
-    log_prob: &Array<F>,
-    packed_ev: &mut Array<u32>,
-    packed_ev_f: &mut Array<F>,
+fn ms2_pack_evidence_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    rank_in: &[u32],
+    evidence: &[u32],
+    traj_slot: &[u32],
+    log_prob: &[F],
+    packed_ev: &mut [u32],
+    packed_ev_f: &mut [F],
     per_spectrum: u32,
     returned: u32,
     formulas: u32,
@@ -1151,22 +1152,22 @@ fn ms2_pack_evidence_kernel<F: Float + CubeElement>(
     }
     for pos in start..end {
         let slot_pos = pos as u32;
-        let mut b: u32 = 0u32;
+        let mut b = 0u32;
         let mut slot_r: u32 = slot_pos;
         if returned > 0u32 {
             b = slot_pos / returned;
             slot_r = slot_pos % returned;
         }
         let base = b * per_spectrum;
-        let mut found: u32 = 4294967295u32;
-        let mut t: u32 = 0u32;
+        let mut found = 4294967295u32;
+        let mut t = 0u32;
         while t < per_spectrum {
             if ms2_pack_slot(rank_in, 0u32, base + t) == slot_r {
                 found = t;
             }
             t += 1u32;
         }
-        let mut valid: u32 = 0u32;
+        let mut valid = 0u32;
         if found != 4294967295u32 {
             valid = 1u32;
         }
@@ -1177,10 +1178,10 @@ fn ms2_pack_evidence_kernel<F: Float + CubeElement>(
         // The 18 evidence words (unconditional loads, masked at use).
         let ev_base = src * 18u32;
         let out_base = slot_pos * 18u32;
-        let mut w: u32 = 0u32;
+        let mut w = 0u32;
         while w < 18u32 {
             let v = ms2_pack_slot(evidence, ev_base, w);
-            let mut o: u32 = 0u32;
+            let mut o = 0u32;
             if valid == 1u32 {
                 o = v;
             }
@@ -1188,7 +1189,7 @@ fn ms2_pack_evidence_kernel<F: Float + CubeElement>(
             w += 1u32;
         }
         let count_all = ms2_pack_slot(evidence, ev_base, 1u32);
-        let mut count: u32 = 0u32;
+        let mut count = 0u32;
         if valid == 1u32 {
             count = count_all;
         }
@@ -1197,12 +1198,12 @@ fn ms2_pack_evidence_kernel<F: Float + CubeElement>(
             kept_c = 4u32;
         }
         let slot_t = ms2_pack_slot(traj_slot, src * 2u32, 0u32);
-        let mut slot_c: u32 = 0u32;
+        let mut slot_c = 0u32;
         if slot_t < formulas {
             slot_c = slot_t;
         }
         let width = j + 1u32;
-        let mut q: u32 = 0u32;
+        let mut q = 0u32;
         while q < 4u32 {
             let rw = ev_base + 2u32 + q * 4u32;
             let p = ms2_pack_slot(evidence, rw, 0u32);
@@ -1213,7 +1214,7 @@ fn ms2_pack_evidence_kernel<F: Float + CubeElement>(
             if (lp_idx as usize) < log_prob.len() {
                 lp = log_prob[lp_idx as usize];
             }
-            let mut on: u32 = 0u32;
+            let mut on = 0u32;
             if valid == 1u32 && q < kept_c {
                 on = 1u32;
             }
@@ -1332,7 +1333,7 @@ pub fn pack_evidence<R: Runtime, E: FloatElem>(
     let client = rank_in.client();
     let (count, dim, span) = launch_1d_spans(client, lanes, 18);
     unsafe {
-        ms2_pack_evidence_kernel::launch_unchecked::<E, R>(
+        ms2_pack_evidence_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,

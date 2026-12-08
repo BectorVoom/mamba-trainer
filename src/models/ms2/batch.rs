@@ -5,7 +5,7 @@
 //! status is uploaded with `peak_count = 0`, so the selection kernels never
 //! see a non-finite or negative intensity of a valid peak.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::{Device, FloatElem};
 use crate::error::Result;

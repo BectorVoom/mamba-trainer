@@ -13,7 +13,7 @@
 //! The layout is decided on the host from lengths the host already has, and
 //! uploaded: no device read.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::{Device, FloatElem};

@@ -21,6 +21,7 @@
 //! patterns are allowed here rather than rewritten.
 #![allow(clippy::manual_range_contains, clippy::manual_is_multiple_of)]
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{DType, FloatElem, launch_1d_spans};
@@ -72,9 +73,9 @@ fn ms2_id_hash_pair(first: u32, second: u32) -> u32 {
 
 /// One guarded full-buffer read.
 #[cube]
-fn ms2_id_slot(buf: &Array<u32>, base: u32, idx: u32) -> u32 {
+fn ms2_id_slot(buf: &[u32], base: u32, idx: u32) -> u32 {
     let addr = base + idx;
-    let mut out: u32 = 0u32;
+    let mut out = 0u32;
     if (addr as usize) < buf.len() {
         out = buf[addr as usize];
     }
@@ -83,7 +84,7 @@ fn ms2_id_slot(buf: &Array<u32>, base: u32, idx: u32) -> u32 {
 
 /// One guarded full-buffer write.
 #[cube]
-fn ms2_id_put(buf: &mut Array<u32>, base: u32, idx: u32, value: u32) {
+fn ms2_id_put(buf: &mut [u32], base: u32, idx: u32, value: u32) {
     let addr = base + idx;
     if (addr as usize) < buf.len() {
         buf[addr as usize] = value;
@@ -92,7 +93,7 @@ fn ms2_id_put(buf: &mut Array<u32>, base: u32, idx: u32, value: u32) {
 
 /// One guarded token-field read from a device record.
 #[cube]
-fn ms2_id_token_word(actions: &Array<u32>, abase: u32, field: u32, or: u32) -> u32 {
+fn ms2_id_token_word(actions: &[u32], abase: u32, field: u32, or: u32) -> u32 {
     let addr = abase + field;
     let mut out: u32 = or;
     if (addr as usize) < actions.len() {
@@ -103,9 +104,9 @@ fn ms2_id_token_word(actions: &Array<u32>, abase: u32, field: u32, or: u32) -> u
 
 /// Bond order between `x` and `y` in the bond list at `sbase`, else 0.
 #[cube]
-fn ms2_id_bond_between(scratch: &Array<u32>, sbase: u32, n_bonds: u32, x: u32, y: u32) -> u32 {
-    let mut order: u32 = 0u32;
-    let mut bi: u32 = 0u32;
+fn ms2_id_bond_between(scratch: &[u32], sbase: u32, n_bonds: u32, x: u32, y: u32) -> u32 {
+    let mut order = 0u32;
+    let mut bi = 0u32;
     while bi < n_bonds {
         let triple = bi * 3;
         let a = ms2_id_slot(scratch, sbase, triple);
@@ -123,7 +124,7 @@ fn ms2_id_bond_between(scratch: &Array<u32>, sbase: u32, n_bonds: u32, x: u32, y
 /// Atom type of the `target`-th atom in a device record, or 0.
 #[cube]
 fn ms2_id_atom_type_at(
-    actions: &Array<u32>,
+    actions: &[u32],
     abase: u32,
     length: u32,
     atoms_cap: u32,
@@ -133,9 +134,9 @@ fn ms2_id_atom_type_at(
     if cap_a > 32u32 {
         cap_a = 32u32;
     }
-    let mut out: u32 = 0u32;
-    let mut n: u32 = 0u32;
-    let mut s: u32 = 0u32;
+    let mut out = 0u32;
+    let mut n = 0u32;
+    let mut s = 0u32;
     while s < length {
         let tok = s * 4;
         let kind = ms2_id_token_word(actions, abase, tok, 4294967295u32);
@@ -158,21 +159,21 @@ fn ms2_id_atom_type_at(
 fn ms2_id_candidate_fits(
     cand: u32,
     depth: u32,
-    actions: &Array<u32>,
+    actions: &[u32],
     abase_k: u32,
     abase_j: u32,
     length_k: u32,
     length_j: u32,
     atoms_cap: u32,
-    scratch: &Array<u32>,
+    scratch: &[u32],
     sbase_k: u32,
     sbase_j: u32,
     bank: u32,
     n_bonds: u32,
-    stack: &Array<u32>,
+    stack: &[u32],
     stack_base: u32,
 ) -> u32 {
-    let mut fits: u32 = 1u32;
+    let mut fits = 1u32;
     if ms2_id_atom_type_at(actions, abase_k, length_k, atoms_cap, depth)
         != ms2_id_atom_type_at(actions, abase_j, length_j, atoms_cap, cand)
     {
@@ -183,7 +184,7 @@ fn ms2_id_candidate_fits(
     {
         fits = 0;
     }
-    let mut d: u32 = 0u32;
+    let mut d = 0u32;
     while d < depth && fits == 1 {
         let earlier = ms2_id_slot(stack, stack_base, d);
         let order_k = ms2_id_bond_between(scratch, sbase_k, n_bonds, depth, d);
@@ -206,9 +207,9 @@ fn ms2_id_candidate_fits(
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
 fn ms2_graph_hash_kernel(
-    actions: &Array<u32>,
-    graph_hash: &mut Array<u32>,
-    scratch: &mut Array<u32>,
+    actions: &[u32],
+    graph_hash: &mut [u32],
+    scratch: &mut [u32],
     record_stride: u32,
     scratch_stride: u32,
     steps: u32,
@@ -247,14 +248,14 @@ fn ms2_graph_hash_kernel(
         let sbase = record * scratch_stride;
         let len_field = steps * 4 + cap_a;
         let length = ms2_id_token_word(actions, abase, len_field, 0u32);
-        let mut zi: u32 = 0u32;
+        let mut zi = 0u32;
         while zi < scratch_stride {
             ms2_id_put(scratch, sbase, zi, 0u32);
             zi += 1;
         }
-        let mut n_atoms: u32 = 0u32;
-        let mut n_bonds: u32 = 0u32;
-        let mut s: u32 = 0u32;
+        let mut n_atoms = 0u32;
+        let mut n_bonds = 0u32;
+        let mut s = 0u32;
         while s < length {
             let tok = s * 4;
             let kind = ms2_id_token_word(actions, abase, tok, 4294967295u32);
@@ -284,16 +285,16 @@ fn ms2_graph_hash_kernel(
             }
             s += 1;
         }
-        let mut i: u32 = 0u32;
+        let mut i = 0u32;
         while i < cap_a {
-            let mut label: u32 = 0u32;
+            let mut label = 0u32;
             if i < n_atoms {
-                let mut degree: u32 = 0u32;
-                let mut bi: u32 = 0u32;
+                let mut degree = 0u32;
+                let mut bi = 0u32;
                 while bi < n_bonds {
                     let triple = bi * 3;
-                    let a = ms2_id_slot(scratch, sbase, triple);
-                    let b = ms2_id_slot(scratch, sbase, triple + 1);
+                    let a = ms2_id_slot(&*scratch, sbase, triple);
+                    let b = ms2_id_slot(&*scratch, sbase, triple + 1);
                     if a == i || b == i {
                         degree += 1;
                     }
@@ -305,7 +306,7 @@ fn ms2_graph_hash_kernel(
             ms2_id_put(scratch, sbase, bank_words + i, label);
             i += 1;
         }
-        let mut round: u32 = 0u32;
+        let mut round = 0u32;
         while round < 4 {
             let mut read: u32 = bank_words;
             let mut write: u32 = bank1;
@@ -313,22 +314,22 @@ fn ms2_graph_hash_kernel(
                 read = bank1;
                 write = bank_words;
             }
-            let mut a: u32 = 0u32;
+            let mut a = 0u32;
             while a < cap_a {
-                let mut next: u32 = 0u32;
+                let mut next = 0u32;
                 if a < n_atoms {
-                    let old = ms2_id_slot(scratch, sbase, read + a);
-                    let mut acc: u32 = 0u32;
-                    let mut bi: u32 = 0u32;
+                    let old = ms2_id_slot(&*scratch, sbase, read + a);
+                    let mut acc = 0u32;
+                    let mut bi = 0u32;
                     while bi < n_bonds {
                         let triple = bi * 3;
-                        let x = ms2_id_slot(scratch, sbase, triple);
-                        let y = ms2_id_slot(scratch, sbase, triple + 1);
-                        let o = ms2_id_slot(scratch, sbase, triple + 2);
+                        let x = ms2_id_slot(&*scratch, sbase, triple);
+                        let y = ms2_id_slot(&*scratch, sbase, triple + 1);
+                        let o = ms2_id_slot(&*scratch, sbase, triple + 2);
                         if x == a && y < n_atoms {
-                            acc += ms2_id_hash_pair(o, ms2_id_slot(scratch, sbase, read + y));
+                            acc += ms2_id_hash_pair(o, ms2_id_slot(&*scratch, sbase, read + y));
                         } else if y == a && x < n_atoms {
-                            acc += ms2_id_hash_pair(o, ms2_id_slot(scratch, sbase, read + x));
+                            acc += ms2_id_hash_pair(o, ms2_id_slot(&*scratch, sbase, read + x));
                         }
                         bi += 1;
                     }
@@ -339,10 +340,10 @@ fn ms2_graph_hash_kernel(
             }
             round += 1;
         }
-        let mut sum: u32 = 0u32;
-        let mut f: u32 = 0u32;
+        let mut sum = 0u32;
+        let mut f = 0u32;
         while f < n_atoms {
-            sum += ms2_id_slot(scratch, sbase, bank_words + f);
+            sum += ms2_id_slot(&*scratch, sbase, bank_words + f);
             f += 1;
         }
         let hash = hash_u32(sum, n_atoms, n_bonds) & hash_mask;
@@ -434,7 +435,7 @@ pub fn graph_hash<R: Runtime>(
     let client = actions.client();
     let (count, dim, span) = launch_1d_spans(client, rows, expect_record);
     unsafe {
-        ms2_graph_hash_kernel::launch_unchecked::<R>(
+        ms2_graph_hash_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -464,11 +465,11 @@ pub fn graph_hash<R: Runtime>(
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
 fn ms2_graph_identity_kernel(
-    actions: &Array<u32>,
-    graph_hash: &Array<u32>,
-    scratch: &Array<u32>,
-    identity: &mut Array<u32>,
-    stack: &mut Array<u32>,
+    actions: &[u32],
+    graph_hash: &[u32],
+    scratch: &[u32],
+    identity: &mut [u32],
+    stack: &mut [u32],
     record_stride: u32,
     scratch_stride: u32,
     stack_stride: u32,
@@ -488,9 +489,9 @@ fn ms2_graph_identity_kernel(
     for pos in start..end {
         let record = pos as u32;
         let stack_base = record * stack_stride;
-        let mut bits: u32 = 0u32;
-        let mut decided: u32 = 1u32;
-        let mut eligible_k: u32 = 0u32;
+        let mut bits = 0u32;
+        let mut decided = 1u32;
+        let mut eligible_k = 0u32;
         let len_field = steps * 4 + atoms_cap;
         let abase_k = record * record_stride;
         let status_k = ms2_id_token_word(actions, abase_k, len_field + 1, 0u32);
@@ -501,12 +502,12 @@ fn ms2_graph_identity_kernel(
             let b = record / per_spectrum;
             let k = record % per_spectrum;
             let base = b * per_spectrum;
-            let mut j: u32 = 0u32;
+            let mut j = 0u32;
             while j < k {
                 let prev = base + j;
                 let abase_j = prev * record_stride;
                 let status_j = ms2_id_token_word(actions, abase_j, len_field + 1, 0u32);
-                let mut eligible_j: u32 = 0u32;
+                let mut eligible_j = 0u32;
                 if status_j & 1u32 != 0u32 && status_j & 8u32 == 0u32 {
                     eligible_j = 1;
                 }
@@ -514,7 +515,7 @@ fn ms2_graph_identity_kernel(
                     let hash_k = ms2_id_slot(graph_hash, 0u32, record);
                     let hash_j = ms2_id_slot(graph_hash, 0u32, prev);
                     if hash_k == hash_j {
-                        let mut layout_ok: u32 = 1u32;
+                        let mut layout_ok = 1u32;
                         // All layout validation BEFORE any address
                         // multiplication, by guarded comparisons only
                         // (division-based guards, no `usize` addition): an
@@ -530,7 +531,7 @@ fn ms2_graph_identity_kernel(
                         if stack_stride / 3u32 != atoms_cap || stack_stride % 3u32 != 0u32 {
                             layout_ok = 0u32;
                         }
-                        let mut expect_row: u32 = 0u32;
+                        let mut expect_row = 0u32;
                         if layout_ok == 1u32 {
                             expect_row = bonds_cap * 3u32 + atoms_cap * 2u32;
                         }
@@ -579,11 +580,11 @@ fn ms2_graph_identity_kernel(
                         } else if stack_stride > stack_len - stack_base {
                             layout_ok = 0u32;
                         }
-                        let mut abase_kk: u32 = 0u32;
-                        let mut abase_jj: u32 = 0u32;
-                        let mut sbase_k: u32 = 0u32;
-                        let mut sbase_j: u32 = 0u32;
-                        let mut len_field: u32 = 0u32;
+                        let mut abase_kk = 0u32;
+                        let mut abase_jj = 0u32;
+                        let mut sbase_k = 0u32;
+                        let mut sbase_j = 0u32;
+                        let mut len_field = 0u32;
                         if layout_ok == 1u32 {
                             abase_kk = record * record_stride;
                             abase_jj = prev * record_stride;
@@ -598,9 +599,9 @@ fn ms2_graph_identity_kernel(
                             cap_a = 32u32;
                         }
                         // Decode counts (no arrays).
-                        let mut atoms_k: u32 = 0u32;
-                        let mut bonds_k: u32 = 0u32;
-                        let mut s: u32 = 0u32;
+                        let mut atoms_k = 0u32;
+                        let mut bonds_k = 0u32;
+                        let mut s = 0u32;
                         while s < length_k {
                             let tok = s * 4;
                             let kind = ms2_id_token_word(actions, abase_kk, tok, 4294967295u32);
@@ -623,9 +624,9 @@ fn ms2_graph_identity_kernel(
                             }
                             s += 1;
                         }
-                        let mut atoms_j: u32 = 0u32;
-                        let mut bonds_j: u32 = 0u32;
-                        let mut t: u32 = 0u32;
+                        let mut atoms_j = 0u32;
+                        let mut bonds_j = 0u32;
+                        let mut t = 0u32;
                         while t < length_j {
                             let tok = t * 4;
                             let kind = ms2_id_token_word(actions, abase_jj, tok, 4294967295u32);
@@ -648,15 +649,15 @@ fn ms2_graph_identity_kernel(
                             }
                             t += 1;
                         }
-                        let mut counts_ok: u32 = 1u32;
+                        let mut counts_ok = 1u32;
                         if atoms_k != atoms_j || bonds_k != bonds_j {
                             counts_ok = 0;
                         }
-                        let mut hash_ok: u32 = 1u32;
+                        let mut hash_ok = 1u32;
                         if hash_k != hash_j {
                             hash_ok = 0;
                         }
-                        let mut verdict: u32 = 0u32;
+                        let mut verdict = 0u32;
                         if layout_ok == 0 {
                             verdict = 2;
                         } else if counts_ok == 0 || hash_ok == 0 {
@@ -668,32 +669,32 @@ fn ms2_graph_identity_kernel(
                             let nb = bonds_k;
                             let bank = bonds_cap * 3;
                             let two_a = atoms_cap * 2;
-                            let mut w: u32 = 0u32;
+                            let mut w = 0u32;
                             while w < stack_stride {
                                 ms2_id_put(stack, stack_base, w, 0u32);
                                 w += 1;
                             }
-                            let mut dd: u32 = 0u32;
+                            let mut dd = 0u32;
                             while dd < atoms_cap {
                                 ms2_id_put(stack, stack_base, dd, 4294967295u32);
                                 dd += 1;
                             }
-                            let mut depth: u32 = 0u32;
-                            let mut used: u32 = 0u32;
-                            let mut done: u32 = 0u32;
-                            let mut found: u32 = 0u32;
-                            let mut spent: u32 = 0u32;
+                            let mut depth = 0u32;
+                            let mut used = 0u32;
+                            let mut done = 0u32;
+                            let mut found = 0u32;
+                            let mut spent = 0u32;
                             while done == 0 {
                                 if depth == n {
                                     found = 1;
                                     done = 1;
                                 } else {
                                     let mut cand =
-                                        ms2_id_slot(stack, stack_base, two_a + depth);
-                                    let mut placed: u32 = 0u32;
+                                        ms2_id_slot(&*stack, stack_base, two_a + depth);
+                                    let mut placed = 0u32;
                                     while cand < n && placed == 0 && spent == 0 {
-                                        let mut viable: u32 = 0u32;
-                                        if ms2_id_slot(stack, stack_base, atoms_cap + cand) == 0
+                                        let mut viable = 0u32;
+                                        if ms2_id_slot(&*stack, stack_base, atoms_cap + cand) == 0
                                         {
                                             viable = ms2_id_candidate_fits(
                                                 cand,
@@ -709,7 +710,7 @@ fn ms2_graph_identity_kernel(
                                                 sbase_j,
                                                 bank,
                                                 nb,
-                                                stack,
+                                                &*stack,
                                                 stack_base,
                                             );
                                         }
@@ -748,7 +749,7 @@ fn ms2_graph_identity_kernel(
                                             done = 1;
                                         } else {
                                             depth -= 1;
-                                            let prev_img = ms2_id_slot(stack, stack_base, depth);
+                                            let prev_img = ms2_id_slot(&*stack, stack_base, depth);
                                             ms2_id_put(
                                                 stack,
                                                 stack_base,
@@ -779,7 +780,7 @@ fn ms2_graph_identity_kernel(
                 j += 1;
             }
         }
-        let mut resolution: u32 = 1u32;
+        let mut resolution = 1u32;
         if decided == 0 {
             resolution = 2;
         }
@@ -901,7 +902,7 @@ pub fn graph_identity<R: Runtime>(
     let client = actions.client();
     let (count, dim, span) = launch_1d_spans(client, rows, expect_record);
     unsafe {
-        ms2_graph_identity_kernel::launch_unchecked::<R>(
+        ms2_graph_identity_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -931,7 +932,7 @@ pub fn graph_identity<R: Runtime>(
 
 /// One guarded `u32` read from a flat buffer.
 #[cube]
-fn ms2_alloc_word(buf: &Array<u32>, base: u32, idx: u32, or: u32) -> u32 {
+fn ms2_alloc_word(buf: &[u32], base: u32, idx: u32, or: u32) -> u32 {
     let addr = base + idx;
     let mut out: u32 = or;
     if (addr as usize) < buf.len() {
@@ -944,7 +945,7 @@ fn ms2_alloc_word(buf: &Array<u32>, base: u32, idx: u32, or: u32) -> u32 {
 #[allow(clippy::too_many_arguments)]
 #[cube]
 fn ms2_alloc_put_record(
-    out: &mut Array<u32>,
+    out: &mut [u32],
     base: u32,
     t: u32,
     slot_v: u32,
@@ -1014,12 +1015,12 @@ fn ms2_alloc_put_record(
 #[allow(clippy::too_many_arguments)]
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
-fn ms2_allocate_kernel<F: Float + CubeElement>(
-    top: &Array<u32>,
-    top_counts: &Array<u32>,
-    top_log_prob: &Array<F>,
-    top_count: &Array<u32>,
-    out: &mut Array<u32>,
+fn ms2_allocate_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    top: &[u32],
+    top_counts: &[u32],
+    top_log_prob: &[F],
+    top_count: &[u32],
+    out: &mut [u32],
     f: u32,
     k: u32,
     mode: u32,
@@ -1042,14 +1043,14 @@ fn ms2_allocate_kernel<F: Float + CubeElement>(
         let counts_base = spectrum * (f * 10);
         let lp_base = spectrum * f;
         let out_base = spectrum * (k * 12u32);
-        let mut n: u32 = 0u32;
+        let mut n = 0u32;
         if (spectrum as usize) < top_count.len() {
             n = top_count[spectrum as usize];
         }
         if n > f {
             n = f;
         }
-        let mut ok: u32 = 1u32;
+        let mut ok = 1u32;
         if k > 64u32 {
             ok = 0;
         }
@@ -1072,7 +1073,7 @@ fn ms2_allocate_kernel<F: Float + CubeElement>(
             ok = 0;
         }
         if ok == 0 || n == 0 {
-            let mut t: u32 = 0u32;
+            let mut t = 0u32;
             while t < k {
                 ms2_alloc_put_record(
                     out, out_base, t, 4294967295u32, 4294967295u32, 0u32, 0u32, 0u32,
@@ -1081,7 +1082,7 @@ fn ms2_allocate_kernel<F: Float + CubeElement>(
                 t += 1;
             }
         } else if mode == 0u32 {
-            let mut t: u32 = 0u32;
+            let mut t = 0u32;
             while t < k {
                 let s = t % n;
                 let source = ms2_alloc_word(top, top_base, s * 2, 4294967295u32);
@@ -1099,7 +1100,7 @@ fn ms2_allocate_kernel<F: Float + CubeElement>(
                 t += 1;
             }
         } else if k <= n {
-            let mut t: u32 = 0u32;
+            let mut t = 0u32;
             while t < k {
                 let s = t;
                 let source = ms2_alloc_word(top, top_base, s * 2, 4294967295u32);
@@ -1117,12 +1118,12 @@ fn ms2_allocate_kernel<F: Float + CubeElement>(
                 t += 1;
             }
         } else {
-            let mut finite: u32 = 1u32;
-            let mut fchk: u32 = 0u32;
+            let mut finite = 1u32;
+            let mut fchk = 0u32;
             while fchk < n {
                 // Widened to f32 on load: all allocation arithmetic is f32.
                 let v: f32 = f32::cast_from(top_log_prob[(lp_base + fchk) as usize]);
-                let mut flag: u32 = 0u32;
+                let mut flag = 0u32;
                 if v > -3.0e38_f32 && v < 3.0e38_f32 {
                     flag = 1;
                 }
@@ -1132,7 +1133,7 @@ fn ms2_allocate_kernel<F: Float + CubeElement>(
                 fchk += 1;
             }
             if finite == 0 {
-                let mut t: u32 = 0u32;
+                let mut t = 0u32;
                 while t < k {
                     let s = t % n;
                     let source = ms2_alloc_word(top, top_base, s * 2, 4294967295u32);
@@ -1151,7 +1152,7 @@ fn ms2_allocate_kernel<F: Float + CubeElement>(
                 }
             } else {
                 let mut max: f32 = f32::cast_from(top_log_prob[lp_base as usize]);
-                let mut fi: u32 = 1u32;
+                let mut fi = 1u32;
                 while fi < n {
                     let v: f32 = f32::cast_from(top_log_prob[(lp_base + fi) as usize]);
                     if v > max {
@@ -1159,39 +1160,39 @@ fn ms2_allocate_kernel<F: Float + CubeElement>(
                     }
                     fi += 1;
                 }
-                let mut sum: f32 = <f32 as Float>::new(0.0);
-                let mut g: u32 = 0u32;
+                let mut sum: f32 = <f32 as Float>::new(0.0_f32);
+                let mut g = 0u32;
                 while g < n {
                     sum = sum + <f32 as Exp>::exp(f32::cast_from(top_log_prob[(lp_base + g) as usize]) - max);
                     g += 1;
                 }
                 let rest_k = k - n;
                 let rest_f: f32 = f32::cast_from(rest_k);
-                let mut f0: u32 = 0u32;
-                let mut f1: u32 = 0u32;
-                let mut f2: u32 = 0u32;
-                let mut f3: u32 = 0u32;
-                let mut f4: u32 = 0u32;
-                let mut f5: u32 = 0u32;
-                let mut f6: u32 = 0u32;
-                let mut f7: u32 = 0u32;
-                let mut e0: f32 = <f32 as Float>::new(0.0);
-                let mut e1: f32 = <f32 as Float>::new(0.0);
-                let mut e2: f32 = <f32 as Float>::new(0.0);
-                let mut e3: f32 = <f32 as Float>::new(0.0);
-                let mut e4: f32 = <f32 as Float>::new(0.0);
-                let mut e5: f32 = <f32 as Float>::new(0.0);
-                let mut e6: f32 = <f32 as Float>::new(0.0);
-                let mut e7: f32 = <f32 as Float>::new(0.0);
-                let mut d0: u32 = 0u32;
-                let mut d1: u32 = 0u32;
-                let mut d2: u32 = 0u32;
-                let mut d3: u32 = 0u32;
-                let mut d4: u32 = 0u32;
-                let mut d5: u32 = 0u32;
-                let mut d6: u32 = 0u32;
-                let mut d7: u32 = 0u32;
-                let mut h: u32 = 0u32;
+                let mut f0 = 0u32;
+                let mut f1 = 0u32;
+                let mut f2 = 0u32;
+                let mut f3 = 0u32;
+                let mut f4 = 0u32;
+                let mut f5 = 0u32;
+                let mut f6 = 0u32;
+                let mut f7 = 0u32;
+                let mut e0: f32 = <f32 as Float>::new(0.0_f32);
+                let mut e1: f32 = <f32 as Float>::new(0.0_f32);
+                let mut e2: f32 = <f32 as Float>::new(0.0_f32);
+                let mut e3: f32 = <f32 as Float>::new(0.0_f32);
+                let mut e4: f32 = <f32 as Float>::new(0.0_f32);
+                let mut e5: f32 = <f32 as Float>::new(0.0_f32);
+                let mut e6: f32 = <f32 as Float>::new(0.0_f32);
+                let mut e7: f32 = <f32 as Float>::new(0.0_f32);
+                let mut d0 = 0u32;
+                let mut d1 = 0u32;
+                let mut d2 = 0u32;
+                let mut d3 = 0u32;
+                let mut d4 = 0u32;
+                let mut d5 = 0u32;
+                let mut d6 = 0u32;
+                let mut d7 = 0u32;
+                let mut h = 0u32;
                 while h < n {
                     let p: f32 = <f32 as Exp>::exp(f32::cast_from(top_log_prob[(lp_base + h) as usize]) - max) / sum;
                     let quota = rest_f * p;
@@ -1224,7 +1225,7 @@ fn ms2_allocate_kernel<F: Float + CubeElement>(
                     }
                     h += 1;
                 }
-                let mut fsum: u32 = 0u32;
+                let mut fsum = 0u32;
                 if n > 0 {
                     fsum += f0;
                 }
@@ -1318,11 +1319,11 @@ fn ms2_allocate_kernel<F: Float + CubeElement>(
                     fsum = rest_k;
                 }
                 let mut rest: u32 = rest_k - fsum;
-                let mut picks: u32 = 0u32;
+                let mut picks = 0u32;
                 while rest > 0 && picks < n {
-                    let mut best: u32 = 0u32;
-                    let mut best_frac: f32 = <f32 as Float>::new(-1.0);
-                    let mut q: u32 = 0u32;
+                    let mut best = 0u32;
+                    let mut best_frac: f32 = <f32 as Float>::new(-1.0_f32);
+                    let mut q = 0u32;
                     while q < n {
                         let fq = if q == 0 {
                             e0
@@ -1392,8 +1393,8 @@ fn ms2_allocate_kernel<F: Float + CubeElement>(
                     rest -= 1;
                     picks += 1;
                 }
-                let mut t: u32 = 0u32;
-                let mut s: u32 = 0u32;
+                let mut t = 0u32;
+                let mut s = 0u32;
                 while s < n {
                     let mut count: u32 = if s == 0 {
                         f0 + 1
@@ -1549,7 +1550,7 @@ pub fn allocate<R: Runtime, E: FloatElem>(
     let client = top.client();
     let (count, dim, span) = launch_1d_spans(client, batch, k);
     unsafe {
-        ms2_allocate_kernel::launch_unchecked::<E, R>(
+        ms2_allocate_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -1576,9 +1577,9 @@ pub fn allocate<R: Runtime, E: FloatElem>(
 /// `allocate::alloc_window_lane` over `Array`s.
 #[cube(launch_unchecked)]
 fn ms2_allocate_window_kernel(
-    traj_in: &Array<u32>,
-    top: &Array<u32>,
-    out: &mut Array<u32>,
+    traj_in: &[u32],
+    top: &[u32],
+    out: &mut [u32],
     f: u32,
     k: u32,
     lanes: usize,
@@ -1594,7 +1595,7 @@ fn ms2_allocate_window_kernel(
         let b = traj / k;
         let kk = traj % k;
         let src = (b * k + kk) * 12u32;
-        let mut s: u32 = 4294967295u32;
+        let mut s = 4294967295u32;
         if (src as usize) < traj_in.len() {
             s = traj_in[src as usize];
         }
@@ -1603,7 +1604,7 @@ fn ms2_allocate_window_kernel(
             w = top[((b * f + s) * 2u32 + 1u32) as usize];
         }
         let dst = (b * k + kk) * 12u32;
-        let mut i: u32 = 0u32;
+        let mut i = 0u32;
         while i < 12u32 {
             let mut v: u32 = w;
             if i != 0u32 {
@@ -1685,7 +1686,7 @@ pub fn allocate_window<R: Runtime>(
     let client = traj_in.client();
     let (count, dim, span) = launch_1d_spans(client, rows, 12);
     unsafe {
-        ms2_allocate_window_kernel::launch_unchecked::<R>(
+        ms2_allocate_window_kernel::launch_unchecked(
             client,
             count,
             dim,

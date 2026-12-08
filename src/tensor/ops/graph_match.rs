@@ -20,6 +20,7 @@
 //! [`crate::models::graph::matching`], which validates every id on the host
 //! before the one upload, so the unchecked launches index in bounds.
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d_spans};
@@ -35,12 +36,12 @@ pub(crate) const GROUP_STRIDE: usize = 3;
 /// row's query; zero for a padding row.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn match_bag_kernel<F: Float + CubeElement>(
-    index: &Array<u32>,
-    bits: &Array<u32>,
-    weights: &Array<F>,
-    counts: &Array<u32>,
-    bag: &mut Array<F>,
+fn match_bag_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    index: &[u32],
+    bits: &[u32],
+    weights: &[F],
+    counts: &[u32],
+    bag: &mut [F],
     index_at: usize,
     stride: usize,
     k: usize,
@@ -119,7 +120,7 @@ pub(crate) fn match_bag<R: Runtime, E: FloatElem>(
     // upload (ids below `queries` or IGNORE, counts at most `k`, real bits
     // below `n_bits`), and every output position is below `lanes`.
     unsafe {
-        match_bag_kernel::launch_unchecked::<E, R>(
+        match_bag_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,
@@ -144,11 +145,11 @@ pub(crate) fn match_bag<R: Runtime, E: FloatElem>(
 /// members; the unit of slot 0 also writes the group's target and mask.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn match_layout_kernel<F: Float + CubeElement>(
-    table: &Array<u32>,
-    legal: &mut Array<F>,
-    targets: &mut Array<u32>,
-    valid: &mut Array<F>,
+fn match_layout_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    table: &[u32],
+    legal: &mut [F],
+    targets: &mut [u32],
+    valid: &mut [F],
     group_at: usize,
     slots: usize,
     lanes: usize,
@@ -217,7 +218,7 @@ pub(crate) fn match_layout<R: Runtime, E: FloatElem>(
     // module wrote member positions inside the table and member slots below
     // the batch's slot capacity, which is `slots`.
     unsafe {
-        match_layout_kernel::launch_unchecked::<E, R>(
+        match_layout_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,
@@ -240,10 +241,10 @@ pub(crate) fn match_layout<R: Runtime, E: FloatElem>(
 /// padding rows.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn match_offsets_kernel<F: Float + CubeElement>(
-    table: &Array<u32>,
-    member_offsets: &Array<F>,
-    offsets: &mut Array<F>,
+fn match_offsets_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    table: &[u32],
+    member_offsets: &[F],
+    offsets: &mut [F],
     group_at: usize,
     slots: usize,
     lanes: usize,
@@ -311,7 +312,7 @@ pub(crate) fn match_offsets<R: Runtime, E: FloatElem>(
     // array has the table's length (checked above), and the matching module
     // wrote member positions inside the table.
     unsafe {
-        match_offsets_kernel::launch_unchecked::<E, R>(
+        match_offsets_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,

@@ -23,7 +23,7 @@
 //! attachment names its atom by a token), its substructure-pattern encoder
 //! and its per-step progress features.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::{Var, cat};
 use crate::backend::{Device, FloatElem};

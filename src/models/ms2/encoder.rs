@@ -6,7 +6,7 @@
 //! [`Mamba3Block`]s; the backward direction is a second block run over the
 //! per-spectrum `reverse` ids with [`Var::gather_tokens`].
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::{Var, cat};
 use crate::backend::{Device, FloatElem};

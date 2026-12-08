@@ -50,7 +50,7 @@
 //!   [`Ema::reset`], which copy on the device. [`Ema::state_dict`] reads the
 //!   shadow back, once per parameter.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::FloatElem;
 use crate::error::{Error, Result};

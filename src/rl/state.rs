@@ -12,7 +12,7 @@
 //! and is the same at step 1 and step 1,000,000. That is the whole architectural
 //! argument for a state space policy over a transformer one, stated as a number.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::{Device, FloatElem};
 use crate::error::{Error, Result};

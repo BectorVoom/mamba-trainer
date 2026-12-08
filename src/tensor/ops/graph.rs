@@ -56,6 +56,7 @@
 //! `f32` registers whatever the element type and cast once on store. Integer
 //! kernels are scalar.
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{Device, FloatElem, launch_1d_spans};
@@ -627,7 +628,7 @@ impl<R: Runtime> BatchRows<R> {
 /// trap.
 #[cube]
 fn slot_of(
-    table: &Array<u32>,
+    table: &[u32],
     off_at: usize,
     graphs: usize,
     top: usize,
@@ -653,15 +654,15 @@ fn slot_of(
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
 fn batch_rows_graphs_kernel(
-    table: &Array<u32>,
-    adj_col: &Array<u32>,
-    adj_dst: &Array<u32>,
-    gid: &mut Array<u32>,
-    row_graph: &mut Array<u32>,
-    lengths: &mut Array<u32>,
-    eid: &mut Array<u32>,
-    edge_src: &mut Array<u32>,
-    edge_dst: &mut Array<u32>,
+    table: &[u32],
+    adj_col: &[u32],
+    adj_dst: &[u32],
+    gid: &mut [u32],
+    row_graph: &mut [u32],
+    lengths: &mut [u32],
+    eid: &mut [u32],
+    edge_src: &mut [u32],
+    edge_dst: &mut [u32],
     graph_start_at: usize,
     node_off_at: usize,
     edge_start_at: usize,
@@ -785,7 +786,7 @@ pub fn batch_rows_graphs<R: Runtime>(
     // `rows` / `edges` (checked above) and node and edge ids are within the
     // adjacency; `adj_dst` is present whenever edge rows are asked for.
     unsafe {
-        batch_rows_graphs_kernel::launch_unchecked::<R>(
+        batch_rows_graphs_kernel::launch_unchecked(
             client,
             cube_count,
             cube_dim,
@@ -844,10 +845,10 @@ fn subset_pick(block: u32, parts: u32, part: u32, seed_lo: u32, seed_hi: u32) ->
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
 fn batch_rows_subset_kernel(
-    gid: &mut Array<u32>,
-    row_graph: &mut Array<u32>,
-    row_of: &mut Array<u32>,
-    lengths: &mut Array<u32>,
+    gid: &mut [u32],
+    row_graph: &mut [u32],
+    row_of: &mut [u32],
+    lengths: &mut [u32],
     n_nodes: u32,
     parts: u32,
     part: u32,
@@ -944,7 +945,7 @@ pub fn batch_rows_subset<R: Runtime>(
     // `seqs`), which are the lengths of the buffers allocated above, and
     // nothing is read. `blocks >= 1` because the adjacency has a node.
     unsafe {
-        batch_rows_subset_kernel::launch_unchecked::<R>(
+        batch_rows_subset_kernel::launch_unchecked(
             client,
             cube_count,
             cube_dim,
@@ -1076,12 +1077,12 @@ impl<R: Runtime> Tokens<R> {
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
 fn walk_tokens_kernel(
-    adj_off: &Array<u32>,
-    adj_col: &Array<u32>,
-    gid: &Array<u32>,
-    tok_node: &mut Array<u32>,
-    tok_w: &mut Array<f32>,
-    tok_stats: &mut Array<f32>,
+    adj_off: &[u32],
+    adj_col: &[u32],
+    gid: &[u32],
+    tok_node: &mut [u32],
+    tok_w: &mut [f32],
+    tok_stats: &mut [f32],
     seed_lo: u32,
     seed_hi: u32,
     counter: u32,
@@ -1245,7 +1246,7 @@ pub fn walk_tokens<R: Runtime>(
     // walk only moves along validated `adj_col` entries, and a unit writes at
     // most `1 + walks·hops = cap` slots, all inside its own `cap`.
     unsafe {
-        walk_tokens_kernel::launch_unchecked::<R>(
+        walk_tokens_kernel::launch_unchecked(
             client,
             cube_count,
             cube_dim,
@@ -1278,7 +1279,7 @@ pub fn walk_tokens<R: Runtime>(
 }
 
 #[cube(launch_unchecked)]
-fn hash_ids_kernel(ids: &Array<u32>, out: &mut Array<u32>, seed_lo: u32, seed_hi: u32) {
+fn hash_ids_kernel(ids: &[u32], out: &mut [u32], seed_lo: u32, seed_hi: u32) {
     if ABSOLUTE_POS < out.len() {
         out[ABSOLUTE_POS] = hash_u32(ids[ABSOLUTE_POS], seed_lo, seed_hi);
     }
@@ -1294,7 +1295,7 @@ pub fn hash_ids<R: Runtime>(ids: &IdTensor<R>, seed: (u32, u32)) -> IdTensor<R> 
     let client = ids.device().client();
     let (cube_count, cube_dim) = crate::backend::launch_1d(client, out.len(), 8);
     unsafe {
-        hash_ids_kernel::launch_unchecked::<R>(
+        hash_ids_kernel::launch_unchecked(
             client,
             cube_count,
             cube_dim,
@@ -1343,13 +1344,13 @@ fn pe_sign(slot: u32, col: u32, seed_lo: u32, seed_hi: u32) -> f32 {
 /// node's row. Items with no node give zeros.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn float_features_kernel<F: Float + CubeElement, N: Size>(
-    x: &Array<Vector<F, N>>,
-    pe: &Array<Vector<F, N>>,
-    node: &Array<u32>,
-    weight: &Array<f32>,
-    row_graph: &Array<u32>,
-    out: &mut Array<Vector<F, N>>,
+fn float_features_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    x: &[Vector<F, N>],
+    pe: &[Vector<F, N>],
+    node: &[u32],
+    weight: &[f32],
+    row_graph: &[u32],
+    out: &mut [Vector<F, N>],
     f_vec: usize,
     p_vec: usize,
     cap: usize,
@@ -1434,7 +1435,7 @@ fn float_features_kernel<F: Float + CubeElement, N: Size>(
 
 /// The field of a multi-hot column: the last field whose offset is not past it.
 #[cube]
-fn field_of(field_offset: &Array<u32>, fields: usize, col: usize) -> usize {
+fn field_of(field_offset: &[u32], fields: usize, col: usize) -> usize {
     let mut field = 0usize;
     for j in 1..fields {
         if field_offset[j] as usize <= col {
@@ -1449,14 +1450,14 @@ fn field_of(field_offset: &Array<u32>, fields: usize, col: usize) -> usize {
 /// encodings in the rest.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn id_features_kernel<F: Float + CubeElement>(
-    feat_ids: &Array<u32>,
-    field_offset: &Array<u32>,
-    pe: &Array<F>,
-    node: &Array<u32>,
-    weight: &Array<f32>,
-    row_graph: &Array<u32>,
-    out: &mut Array<F>,
+fn id_features_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    feat_ids: &[u32],
+    field_offset: &[u32],
+    pe: &[F],
+    node: &[u32],
+    weight: &[f32],
+    row_graph: &[u32],
+    out: &mut [F],
     fields: usize,
     vocab: usize,
     pe_dim: usize,
@@ -1686,9 +1687,9 @@ fn gather_features<R: Runtime, E: FloatElem>(
             let line = if flip.is_some() {
                 1
             } else if pe_dim > 0 {
-                line_dividing::<R, E>(client, &[f, pe_dim])
+                line_dividing::<E>(client, &[f, pe_dim])
             } else {
-                line_dividing::<R, E>(client, &[f])
+                line_dividing::<E>(client, &[f])
             };
             let lanes = count * (width / line);
             let (cube_count, cube_dim, span) = launch_1d_spans(client, lanes, cap * line);
@@ -1699,7 +1700,7 @@ fn gather_features<R: Runtime, E: FloatElem>(
             // row and `item / per_row` is a row, and the vector width divides
             // both table widths.
             unsafe {
-                float_features_kernel::launch_unchecked::<E, R>(
+                float_features_kernel::launch_unchecked::<E>(
                     client,
                     cube_count,
                     cube_dim,
@@ -1739,7 +1740,7 @@ fn gather_features<R: Runtime, E: FloatElem>(
             // SAFETY: as above; feature ids are only compared, never indexed
             // with, and `field_of` stays below `fields`.
             unsafe {
-                id_features_kernel::launch_unchecked::<E, R>(
+                id_features_kernel::launch_unchecked::<E>(
                     client,
                     cube_count,
                     cube_dim,
@@ -1891,12 +1892,12 @@ pub fn edge_inputs<R: Runtime, E: FloatElem>(
 /// One unit per item: its class, or 0 with a zero mask.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn safe_class_targets_kernel<F: Float + CubeElement>(
-    y: &Array<u32>,
-    split: &Array<u32>,
-    index: &Array<u32>,
-    ids: &mut Array<u32>,
-    mask: &mut Array<F>,
+fn safe_class_targets_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    y: &[u32],
+    split: &[u32],
+    index: &[u32],
+    ids: &mut [u32],
+    mask: &mut [F],
     index_at: usize,
     flag: u32,
     lanes: usize,
@@ -1974,7 +1975,7 @@ pub fn safe_class_targets<R: Runtime, E: FloatElem>(
     // above for node targets, and for graph targets the store pairs the table
     // with its own dataset.
     unsafe {
-        safe_class_targets_kernel::launch_unchecked::<E, R>(
+        safe_class_targets_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,
@@ -1996,13 +1997,13 @@ pub fn safe_class_targets<R: Runtime, E: FloatElem>(
 /// One unit per `(slot, target)`.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn safe_float_targets_kernel<F: Float + CubeElement>(
-    y: &Array<F>,
-    present: &Array<F>,
-    split: &Array<u32>,
-    index: &Array<u32>,
-    targets: &mut Array<F>,
-    mask: &mut Array<F>,
+fn safe_float_targets_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    y: &[F],
+    present: &[F],
+    split: &[u32],
+    index: &[u32],
+    targets: &mut [F],
+    mask: &mut [F],
     index_at: usize,
     width: usize,
     flag: u32,
@@ -2076,7 +2077,7 @@ pub fn safe_float_targets<R: Runtime, E: FloatElem>(
     // SAFETY: the epoch table's graph ids are below the dataset's graph count,
     // which the store pairs with these tables; shapes checked above.
     unsafe {
-        safe_float_targets_kernel::launch_unchecked::<E, R>(
+        safe_float_targets_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,
@@ -2104,10 +2105,10 @@ pub fn safe_float_targets<R: Runtime, E: FloatElem>(
 /// One lane per `(slot, position, vector)` of the padded output.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn pad_ragged_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    table: &Array<u32>,
-    out: &mut Array<Vector<F, N>>,
+fn pad_ragged_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    table: &[u32],
+    out: &mut [Vector<F, N>],
     node_off_at: usize,
     nmax: usize,
     dvec: usize,
@@ -2148,7 +2149,7 @@ pub fn pad_ragged<R: Runtime, E: FloatElem>(
         return Ok(out);
     }
     let client = input.client();
-    let line = line_dividing::<R, E>(client, &[d]);
+    let line = line_dividing::<E>(client, &[d]);
     let dvec = d / line;
     let lanes = slots.graphs * nmax * dvec;
     let (cube_count, cube_dim, span) = launch_1d_spans(client, lanes, line);
@@ -2156,7 +2157,7 @@ pub fn pad_ragged<R: Runtime, E: FloatElem>(
     // this table) and `input` has that many rows (`ragged_slots`); a position
     // past a slot's length reads nothing.
     unsafe {
-        pad_ragged_kernel::launch_unchecked::<E, R>(
+        pad_ragged_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,
@@ -2177,11 +2178,11 @@ pub fn pad_ragged<R: Runtime, E: FloatElem>(
 /// One lane per `(row, vector)` of the unpadded output.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn unpad_ragged_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    table: &Array<u32>,
-    row_graph: &Array<u32>,
-    out: &mut Array<Vector<F, N>>,
+fn unpad_ragged_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    table: &[u32],
+    row_graph: &[u32],
+    out: &mut [Vector<F, N>],
     node_off_at: usize,
     nmax: usize,
     dvec: usize,
@@ -2234,7 +2235,7 @@ pub fn unpad_ragged<R: Runtime, E: FloatElem>(
         return Ok(out);
     }
     let client = input.client();
-    let line = line_dividing::<R, E>(client, &[d]);
+    let line = line_dividing::<E>(client, &[d]);
     let dvec = d / line;
     let lanes = rows.rows * dvec;
     let (cube_count, cube_dim, span) = launch_1d_spans(client, lanes, line);
@@ -2242,7 +2243,7 @@ pub fn unpad_ragged<R: Runtime, E: FloatElem>(
     // position is its distance from its slot's first row, and a position at or
     // past `nmax` is not read.
     unsafe {
-        unpad_ragged_kernel::launch_unchecked::<E, R>(
+        unpad_ragged_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,
@@ -2288,10 +2289,10 @@ fn ragged_slots<'a, R: Runtime, E: FloatElem>(
 /// One lane per `(slot, vector)`: the sum, or the mean, of the slot's rows.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn segment_pool_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    table: &Array<u32>,
-    out: &mut Array<Vector<F, N>>,
+fn segment_pool_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    table: &[u32],
+    out: &mut [Vector<F, N>],
     node_off_at: usize,
     dvec: usize,
     lanes: usize,
@@ -2336,14 +2337,14 @@ pub fn segment_pool<R: Runtime, E: FloatElem>(
         return Ok(out);
     }
     let client = input.client();
-    let line = line_dividing::<R, E>(client, &[d]);
+    let line = line_dividing::<E>(client, &[d]);
     let dvec = d / line;
     let lanes = slots.graphs * dvec;
     let per_slot = slots.rows_used.div_ceil(slots.graphs).max(1);
     let (cube_count, cube_dim, span) = launch_1d_spans(client, lanes, per_slot * line);
     // SAFETY: as `pad_ragged`.
     unsafe {
-        segment_pool_kernel::launch_unchecked::<E, R>(
+        segment_pool_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,
@@ -2365,11 +2366,11 @@ pub fn segment_pool<R: Runtime, E: FloatElem>(
 /// the mean.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn segment_broadcast_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    table: &Array<u32>,
-    row_graph: &Array<u32>,
-    out: &mut Array<Vector<F, N>>,
+fn segment_broadcast_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    table: &[u32],
+    row_graph: &[u32],
+    out: &mut [Vector<F, N>],
     node_off_at: usize,
     dvec: usize,
     lanes: usize,
@@ -2422,14 +2423,14 @@ pub fn segment_broadcast<R: Runtime, E: FloatElem>(
         return Ok(out);
     }
     let client = input.client();
-    let line = line_dividing::<R, E>(client, &[d]);
+    let line = line_dividing::<E>(client, &[d]);
     let dvec = d / line;
     let lanes = rows.rows * dvec;
     let (cube_count, cube_dim, span) = launch_1d_spans(client, lanes, line);
     // SAFETY: `row_graph` holds slots below `graphs` or `IGNORE` (G1), and a
     // row that names a slot makes that slot's length at least one.
     unsafe {
-        segment_broadcast_kernel::launch_unchecked::<E, R>(
+        segment_broadcast_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,
@@ -2456,11 +2457,11 @@ pub fn segment_broadcast<R: Runtime, E: FloatElem>(
 /// One unit per cell `(true class, predicted class)`, counting the kept rows
 /// that fall in it.
 #[cube(launch_unchecked)]
-fn confusion_kernel<F: Float + CubeElement>(
-    predicted: &Array<u32>,
-    target: &Array<u32>,
-    mask: &Array<F>,
-    out: &mut Array<u32>,
+fn confusion_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    predicted: &[u32],
+    target: &[u32],
+    mask: &[F],
+    out: &mut [u32],
     classes: usize,
     rows: usize,
 ) {
@@ -2503,7 +2504,7 @@ pub fn confusion<R: Runtime, E: FloatElem>(
     // SAFETY: the three inputs hold `rows` elements (checked above) and are
     // only compared; the output holds `classes²` cells.
     unsafe {
-        confusion_kernel::launch_unchecked::<E, R>(
+        confusion_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,
@@ -2525,11 +2526,11 @@ pub fn confusion<R: Runtime, E: FloatElem>(
 /// A single unit: the masked sum over the count of kept elements, both
 /// accumulated in `f32`.
 #[cube(launch_unchecked)]
-fn masked_mean_kernel<F: Float + CubeElement>(
-    input: &Array<F>,
-    mask: &Array<F>,
-    out: &mut Array<F>,
-    inv_count: &mut Array<f32>,
+fn masked_mean_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    input: &[F],
+    mask: &[F],
+    out: &mut [F],
+    inv_count: &mut [f32],
     len: usize,
 ) {
     if ABSOLUTE_POS == 0 {
@@ -2574,7 +2575,7 @@ pub fn masked_mean<R: Runtime, E: FloatElem>(
     crate::backend::count_launch();
     // SAFETY: both inputs hold `len` elements (checked above).
     unsafe {
-        masked_mean_kernel::launch_unchecked::<E, R>(
+        masked_mean_kernel::launch_unchecked::<E>(
             client,
             CubeCount::Static(1, 1, 1),
             CubeDim::new_1d(1),
@@ -2590,11 +2591,11 @@ pub fn masked_mean<R: Runtime, E: FloatElem>(
 
 /// One lane per vector of the mask: `grad · mask · inv_count`.
 #[cube(launch_unchecked)]
-fn masked_mean_backward_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<F>,
-    mask: &Array<Vector<F, N>>,
-    inv_count: &Array<f32>,
-    out: &mut Array<Vector<F, N>>,
+fn masked_mean_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[F],
+    mask: &[Vector<F, N>],
+    inv_count: &[f32],
+    out: &mut [Vector<F, N>],
     lanes: usize,
     span: usize,
 ) {
@@ -2624,12 +2625,12 @@ pub fn masked_mean_backward<R: Runtime, E: FloatElem>(
     }
     let out = Tensor::<R, E>::empty(mask.shape().clone(), mask.device());
     let client = mask.client();
-    let line = crate::backend::line_size_for::<R, E>(client, mask.len());
+    let line = crate::backend::line_size_for::<E>(client, mask.len());
     let lanes = mask.len() / line;
     let (cube_count, cube_dim, span) = launch_1d_spans(client, lanes, line);
     // SAFETY: the output has the mask's length, which the vector width divides.
     unsafe {
-        masked_mean_backward_kernel::launch_unchecked::<E, R>(
+        masked_mean_backward_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,
@@ -2726,7 +2727,7 @@ fn node_lanes<R: Runtime, E: FloatElem>(
         )));
     }
     let d = value.dims()[1];
-    let line = line_dividing::<R, E>(value.client(), &[d]);
+    let line = line_dividing::<E>(value.client(), &[d]);
     Ok((line, d / line))
 }
 
@@ -2757,16 +2758,16 @@ fn edge_rows<'a, R: Runtime, E: FloatElem>(
 /// messages of its in-neighbours.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn gine_aggregate_kernel<F: Float + CubeElement, N: Size>(
-    u: &Array<Vector<F, N>>,
-    ee: &Array<Vector<F, N>>,
-    gid: &Array<u32>,
-    row_graph: &Array<u32>,
-    adj_off: &Array<u32>,
-    adj_col: &Array<u32>,
-    table: &Array<u32>,
-    row_of: &Array<u32>,
-    out: &mut Array<Vector<F, N>>,
+fn gine_aggregate_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    u: &[Vector<F, N>],
+    ee: &[Vector<F, N>],
+    gid: &[u32],
+    row_graph: &[u32],
+    adj_off: &[u32],
+    adj_col: &[u32],
+    table: &[u32],
+    row_of: &[u32],
+    out: &mut [Vector<F, N>],
     graph_start_at: usize,
     node_off_at: usize,
     edge_start_at: usize,
@@ -2797,7 +2798,7 @@ fn gine_aggregate_kernel<F: Float + CubeElement, N: Size>(
                     let other = row_of[adj_col[e] as usize];
                     if other != ignore {
                         let msg = Vector::<f32, N>::cast_from(u[other as usize * dvec + dv]);
-                        acc += select_many(msg.less_than(zero), zero, msg);
+                        acc += select_many(msg.less_than(&zero), zero, msg);
                     }
                 }
             } else {
@@ -2811,7 +2812,7 @@ fn gine_aggregate_kernel<F: Float + CubeElement, N: Size>(
                         let edge = (e as u32 + edge_shift) as usize;
                         msg += Vector::<f32, N>::cast_from(ee[edge * dvec + dv]);
                     }
-                    acc += select_many(msg.less_than(zero), zero, msg);
+                    acc += select_many(msg.less_than(&zero), zero, msg);
                 }
             }
         }
@@ -2854,7 +2855,7 @@ pub fn gine_aggregate<R: Runtime, E: FloatElem>(
     // against the batch's edge capacity); `row_of` holds rows below `rows` or
     // `IGNORE`.
     unsafe {
-        gine_aggregate_kernel::launch_unchecked::<E, R>(
+        gine_aggregate_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,
@@ -2888,18 +2889,18 @@ pub fn gine_aggregate<R: Runtime, E: FloatElem>(
 /// edges the row sent a message along.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn gine_du_kernel<F: Float + CubeElement, N: Size>(
-    grad: &Array<Vector<F, N>>,
-    u: &Array<Vector<F, N>>,
-    ee: &Array<Vector<F, N>>,
-    gid: &Array<u32>,
-    row_graph: &Array<u32>,
-    adj_off: &Array<u32>,
-    adj_col: &Array<u32>,
-    adj_rev: &Array<u32>,
-    table: &Array<u32>,
-    row_of: &Array<u32>,
-    out: &mut Array<Vector<F, N>>,
+fn gine_du_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    grad: &[Vector<F, N>],
+    u: &[Vector<F, N>],
+    ee: &[Vector<F, N>],
+    gid: &[u32],
+    row_graph: &[u32],
+    adj_off: &[u32],
+    adj_col: &[u32],
+    adj_rev: &[u32],
+    table: &[u32],
+    row_of: &[u32],
+    out: &mut [Vector<F, N>],
     graph_start_at: usize,
     node_off_at: usize,
     edge_start_at: usize,
@@ -2933,7 +2934,7 @@ fn gine_du_kernel<F: Float + CubeElement, N: Size>(
                         sent += Vector::<f32, N>::cast_from(grad[other as usize * dvec + dv]);
                     }
                 }
-                sent = select_many(own.greater_than(zero), sent, zero);
+                sent = select_many(own.greater_than(&zero), sent, zero);
             } else {
                 let g = row_graph[row] as usize;
                 let node_shift = table[node_off_at + g] - table[graph_start_at + g];
@@ -2944,14 +2945,14 @@ fn gine_du_kernel<F: Float + CubeElement, N: Size>(
                         let back = (adj_rev[e] + edge_shift) as usize;
                         let pre = own + Vector::<f32, N>::cast_from(ee[back * dvec + dv]);
                         let got = Vector::<f32, N>::cast_from(grad[other * dvec + dv]);
-                        sent += select_many(pre.greater_than(zero), got, zero);
+                        sent += select_many(pre.greater_than(&zero), got, zero);
                     }
                 } else {
                     for e in first..last {
                         let other = (adj_col[e] + node_shift) as usize;
                         sent += Vector::<f32, N>::cast_from(grad[other * dvec + dv]);
                     }
-                    sent = select_many(own.greater_than(zero), sent, zero);
+                    sent = select_many(own.greater_than(&zero), sent, zero);
                 }
             }
         }
@@ -3014,7 +3015,7 @@ pub fn gine_aggregate_du<R: Runtime, E: FloatElem>(
     // SAFETY: as `gine_aggregate`; the reverse of an edge lies in the same
     // graph, so it shifts to an edge row of the same slot.
     unsafe {
-        gine_du_kernel::launch_unchecked::<E, R>(
+        gine_du_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,
@@ -3070,15 +3071,15 @@ enum EdgeMap {
 
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn edge_map_kernel<F: Float + CubeElement, N: Size>(
-    a: &Array<Vector<F, N>>,
-    b: &Array<Vector<F, N>>,
-    c: &Array<Vector<F, N>>,
-    d: &Array<Vector<F, N>>,
-    e: &Array<Vector<F, N>>,
-    edge_src: &Array<u32>,
-    edge_dst: &Array<u32>,
-    out: &mut Array<Vector<F, N>>,
+fn edge_map_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    a: &[Vector<F, N>],
+    b: &[Vector<F, N>],
+    c: &[Vector<F, N>],
+    d: &[Vector<F, N>],
+    e: &[Vector<F, N>],
+    edge_src: &[u32],
+    edge_dst: &[u32],
+    out: &mut [Vector<F, N>],
     dvec: usize,
     lanes: usize,
     span: usize,
@@ -3104,7 +3105,7 @@ fn edge_map_kernel<F: Float + CubeElement, N: Size>(
             if comptime!(map == 0) {
                 let pre = Vector::<f32, N>::cast_from(b[s]) + on_edge;
                 value = select_many(
-                    pre.greater_than(zero),
+                    pre.greater_than(&zero),
                     Vector::<f32, N>::cast_from(a[t]),
                     zero,
                 );
@@ -3173,7 +3174,7 @@ fn edge_map<R: Runtime, E: FloatElem>(
     // SAFETY: edge ends are batch rows below `rows` or `IGNORE` (G1), the node
     // values hold `rows` rows and the edge value `edges` rows (checked above).
     unsafe {
-        edge_map_kernel::launch_unchecked::<E, R>(
+        edge_map_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,
@@ -3213,7 +3214,7 @@ pub fn mask_edge_rows<R: Runtime, E: FloatElem>(
     }
     let width = value.dims()[1];
     let edges = edge_rows(value, rows, width, "mask_edge_rows")?;
-    let line = line_dividing::<R, E>(value.client(), &[width]);
+    let line = line_dividing::<E>(value.client(), &[width]);
     let dvec = width / line;
     let out = Tensor::<R, E>::empty(value.shape().clone(), value.device());
     let client = value.client();
@@ -3226,7 +3227,7 @@ pub fn mask_edge_rows<R: Runtime, E: FloatElem>(
     // SAFETY: the edge value holds `edges` rows (checked above), and this map
     // reads nothing else but the edge ends, which hold `edges` ids.
     unsafe {
-        edge_map_kernel::launch_unchecked::<E, R>(
+        edge_map_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,
@@ -3293,18 +3294,18 @@ enum NodeMap {
 
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn node_map_kernel<F: Float + CubeElement, N: Size>(
-    x: &Array<Vector<F, N>>,
-    p: &Array<Vector<F, N>>,
-    q: &Array<Vector<F, N>>,
-    gid: &Array<u32>,
-    row_graph: &Array<u32>,
-    adj_off: &Array<u32>,
-    adj_col: &Array<u32>,
-    adj_rev: &Array<u32>,
-    table: &Array<u32>,
-    out: &mut Array<Vector<F, N>>,
-    out2: &mut Array<Vector<F, N>>,
+fn node_map_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    x: &[Vector<F, N>],
+    p: &[Vector<F, N>],
+    q: &[Vector<F, N>],
+    gid: &[u32],
+    row_graph: &[u32],
+    adj_off: &[u32],
+    adj_col: &[u32],
+    adj_rev: &[u32],
+    table: &[u32],
+    out: &mut [Vector<F, N>],
+    out2: &mut [Vector<F, N>],
     graph_start_at: usize,
     node_off_at: usize,
     edge_start_at: usize,
@@ -3420,7 +3421,7 @@ fn node_map<R: Runtime, E: FloatElem>(
         }
     };
     let client = x.client();
-    let line = line_dividing::<R, E>(client, &[d]);
+    let line = line_dividing::<E>(client, &[d]);
     let dvec = d / line;
     let lanes = rows.rows * dvec;
     let degree = adjacency.n_edges / adjacency.n_nodes.max(1) + 1;
@@ -3452,7 +3453,7 @@ fn node_map<R: Runtime, E: FloatElem>(
     // node values `rows` rows (checked above), and an edge's reverse lies in
     // the same slot.
     unsafe {
-        node_map_kernel::launch_unchecked::<E, R>(
+        node_map_kernel::launch_unchecked::<E>(
             client,
             cube_count,
             cube_dim,

@@ -36,7 +36,7 @@
 //!
 //! [`Trainer`]: crate::train::Trainer
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Grads;
 use crate::backend::FloatElem;
@@ -222,13 +222,10 @@ fn all_reduce_grads_marked<R: Runtime, E: FloatElem>(
     for (r, mine) in local.iter().enumerate() {
         let present: Vec<&Tensor<R, E>> = mine.iter().flatten().filter(|g| !g.is_empty()).collect();
         let mut read = match present.first() {
-            Some(first) => {
-                crate::backend::check_launches(first.device())?;
-                crate::backend::read_handles(
-                    first.device(),
-                    present.iter().map(|g| g.handle.clone()).collect(),
-                )
-            }
+            Some(first) => crate::backend::read_handles(
+                first.device(),
+                present.iter().map(|g| g.handle.clone()).collect(),
+            )?,
             None => Vec::new(),
         }
         .into_iter();
@@ -487,9 +484,15 @@ impl<R: Runtime, E: FloatElem, O: Optimizer<R, E>> DataParallel<R, E, O> {
         // Before any update: an optimizer step applied to gradients whose kernels
         // never ran would overwrite the weights with garbage, and one replica
         // updated without the others would leave them different models.
-        for replica_losses in &losses {
+        for (replica_losses, (replica_grads, (scaling, _))) in
+            losses.iter().zip(grads.iter().zip(&scales))
+        {
             if let Some(loss) = replica_losses.first() {
-                crate::backend::check_launches(loss.device())?;
+                let buffers = replica_losses
+                    .iter()
+                    .chain(replica_grads.iter().map(|(_, gradient)| gradient))
+                    .chain(scaling.as_ref().map(|s| &s.factor));
+                crate::backend::check_buffers(loss.device(), buffers.map(|tensor| &tensor.handle))?;
             }
         }
 

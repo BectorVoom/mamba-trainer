@@ -1,6 +1,6 @@
 //! Token and positional embeddings.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::{Var, embedding as gather};
 use crate::backend::{Device, FloatElem};

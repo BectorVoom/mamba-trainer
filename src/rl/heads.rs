@@ -23,7 +23,7 @@
 //! which is `[B, T, H]` — the bias rides on `W_h` rather than being its own add.
 //! The dot head is three: `W_q h`, one batched product, the mask.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::{Device, FloatElem};

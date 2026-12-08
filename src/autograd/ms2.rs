@@ -6,7 +6,7 @@
 //! neither pass reads ids back to the host. Peak selection and peak features
 //! are constants to the tape and stay outside it.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::FloatElem;
 use crate::error::Result;

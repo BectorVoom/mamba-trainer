@@ -5,6 +5,7 @@
 //! needed every step and are large, are generated on device with a counter-based
 //! hash so no host round trip is involved.
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 use rand::rngs::StdRng;
 use rand::{Rng as _, SeedableRng};
@@ -160,7 +161,7 @@ pub mod hash {
     /// other callers keep their signature; sampling kernels that accumulate in
     /// `f32` call [`hash_unit_f32`] directly.
     #[cube]
-    pub fn hash_unit<F: Float + CubeElement>(index: u32, seed_lo: u32, seed_hi: u32) -> F {
+    pub fn hash_unit<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(index: u32, seed_lo: u32, seed_hi: u32) -> F {
         F::cast_from(hash_unit_f32(index, seed_lo, seed_hi))
     }
 }
@@ -168,8 +169,8 @@ pub mod hash {
 /// Deliberately scalar: the draw is a hash of `ABSOLUTE_POS`, so widening a unit to
 /// a vector would hand every lane in it the same coin.
 #[cube(launch_unchecked)]
-fn bernoulli_kernel<F: Float + CubeElement>(
-    output: &mut Array<F>,
+fn bernoulli_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    output: &mut [F],
     seed_lo: u32,
     seed_hi: u32,
     keep: F,
@@ -201,7 +202,7 @@ pub fn dropout_mask<R: Runtime, E: FloatElem>(
     let keep = 1.0 - p;
     let (count, dim) = launch_1d(out.client(), n, 1);
     unsafe {
-        bernoulli_kernel::launch_unchecked::<E, R>(
+        bernoulli_kernel::launch_unchecked::<E>(
             out.client(),
             count,
             dim,

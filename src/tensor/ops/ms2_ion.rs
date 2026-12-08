@@ -51,6 +51,7 @@
     clippy::manual_abs_diff
 )]
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d_spans};
@@ -69,7 +70,7 @@ use crate::tensor::ops::ms2_identity::{check_device_len, check_device_scalar};
 #[allow(unused_assignments)]
 #[cube]
 fn ms2_ion_heavy_mass(slot: u32) -> u32 {
-    let mut m: u32 = 12000000u32;
+    let mut m = 12000000u32;
     if slot == 1u32 {
         m = 14003074u32;
     }
@@ -102,7 +103,7 @@ fn ms2_ion_heavy_mass(slot: u32) -> u32 {
 #[allow(unused_assignments)]
 #[cube]
 fn ms2_ion_heavy_res(slot: u32) -> u32 {
-    let mut r: u32 = 0u32;
+    let mut r = 0u32;
     if slot == 1u32 {
         r = 5u32;
     }
@@ -136,7 +137,7 @@ fn ms2_ion_heavy_res(slot: u32) -> u32 {
 #[allow(unused_assignments)]
 #[cube]
 fn ms2_ion_atom_fields(ty: u32) -> u32 {
-    let mut fields: u32 = 0u32;
+    let mut fields = 0u32;
     if ty == 1u32 {
         fields = 0u32;
     }
@@ -199,7 +200,7 @@ fn ms2_ion_atom_fields(ty: u32) -> u32 {
 #[allow(unused_assignments)]
 #[cube]
 fn ms2_ion_verdict(observed: u32, computed: u32, error: u32, tolerance: u32) -> u32 {
-    let mut r: u32 = 0u32;
+    let mut r = 0u32;
     if observed >= computed {
         r = observed - computed;
     } else {
@@ -213,7 +214,7 @@ fn ms2_ion_verdict(observed: u32, computed: u32, error: u32, tolerance: u32) -> 
     let over = r > tolerance;
     let r_minus_tol = r - tolerance;
     let miss = over && r_minus_tol > error;
-    let mut v: u32 = 2u32;
+    let mut v = 2u32;
     if hit {
         v = 1u32;
     }
@@ -239,12 +240,12 @@ fn ms2_ion_verdict(observed: u32, computed: u32, error: u32, tolerance: u32) -> 
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
 fn ms2_ion_assign_kernel(
-    top_counts: &Array<u32>,
-    kept: &Array<u32>,
-    meta: &Array<u32>,
-    spec: &Array<u32>,
-    ion: &mut Array<u32>,
-    ion_meta: &mut Array<u32>,
+    top_counts: &[u32],
+    kept: &[u32],
+    meta: &[u32],
+    spec: &[u32],
+    ion: &mut [u32],
+    ion_meta: &mut [u32],
     f_dim: u32,
     n: u32,
     j: u32,
@@ -270,7 +271,7 @@ fn ms2_ion_assign_kernel(
         let ion_base = lane * j * 12u32;
         let im_base = lane * 4u32;
         // Every output element is written: zero both rows first.
-        let mut zi: u32 = 0u32;
+        let mut zi = 0u32;
         while zi < j * 12u32 {
             ion[(ion_base + zi) as usize] = 0u32;
             zi += 1;
@@ -280,8 +281,8 @@ fn ms2_ion_assign_kernel(
         ion_meta[(im_base + 2u32) as usize] = 0u32;
         ion_meta[(im_base + 3u32) as usize] = 0u32;
         // Parent counts and the empty-formula gate.
-        let mut all_zero: u32 = 1u32;
-        let mut e: u32 = 0u32;
+        let mut all_zero = 1u32;
+        let mut e = 0u32;
         while e < 10u32 {
             if top_counts[(tc_base + e) as usize] != 0u32 {
                 all_zero = 0u32;
@@ -295,8 +296,8 @@ fn ms2_ion_assign_kernel(
         let u_unc = spec[spec_base as usize];
         let known_adduct = adduct_id == 1u32 || adduct_id == 2u32;
         // t = mz + z_a * m_e: +549 for [M+H]+, −549 for [M-H]-.
-        let mut t: u32 = 0u32;
-        let mut t_ok: u32 = 0u32;
+        let mut t = 0u32;
+        let mut t_ok = 0u32;
         if adduct_id == 1u32 && peak_mz <= 4294967295u32 - 549u32 {
             t = peak_mz + 549u32;
             t_ok = 1u32;
@@ -313,7 +314,7 @@ fn ms2_ion_assign_kernel(
         // E_ion upper bound over the parent residuals (+3 H + electron).
         // Element words are C, N, O, F, P, S, Cl, Br, I (twin `HEAVY` order);
         // the parent hydrogen term joins below, as in the twin.
-        let mut nda: u32 = 0u32;
+        let mut nda = 0u32;
         nda += top_counts[tc_base as usize] * ms2_ion_heavy_res(0u32);
         nda += top_counts[(tc_base + 2u32) as usize] * ms2_ion_heavy_res(1u32);
         nda += top_counts[(tc_base + 3u32) as usize] * ms2_ion_heavy_res(2u32);
@@ -325,7 +326,7 @@ fn ms2_ion_assign_kernel(
         nda += top_counts[(tc_base + 9u32) as usize] * ms2_ion_heavy_res(8u32);
         nda += top_counts[(tc_base + 1u32) as usize] * 33u32;
         nda += 3u32 * 33u32 + 421u32;
-        let mut e_ceil: u32 = 0u32;
+        let mut e_ceil = 0u32;
         if nda % 1000u32 != 0u32 {
             e_ceil = 1u32;
         }
@@ -340,7 +341,7 @@ fn ms2_ion_assign_kernel(
             half_p = 4294967295u32;
         }
         // Scope restriction: a wider window makes the peak ion_unavailable.
-        let mut searchable: u32 = 0u32;
+        let mut searchable = 0u32;
         if known_adduct && t_ok == 1u32 && all_zero == 0u32 {
             searchable = 1u32;
         }
@@ -379,10 +380,10 @@ fn ms2_ion_assign_kernel(
             let r8 = c9 + 1u32;
             // Guarded visit budget (`lane_visits_u32` with the radix
             // selected by slot through an if-chain).
-            let mut partial: u32 = 1u32;
-            let mut cut: u32 = 0u32;
-            let mut big: u32 = 0u32;
-            let mut ri: u32 = 0u32;
+            let mut partial = 1u32;
+            let mut cut = 0u32;
+            let mut big = 0u32;
+            let mut ri = 0u32;
             while ri < 9u32 {
                 let mut r = r0;
                 if ri == 1u32 {
@@ -450,7 +451,7 @@ fn ms2_ion_assign_kernel(
             if at_top {
                 visits = 4294967295u32;
             }
-            let mut status: u32 = 0u32;
+            let mut status = 0u32;
             if cut == 1u32 {
                 status |= 1u32;
             }
@@ -462,7 +463,7 @@ fn ms2_ion_assign_kernel(
             if hi_w < t {
                 hi_w = 4294967295u32;
             }
-            let mut h_pos: u32 = 0u32;
+            let mut h_pos = 0u32;
             if adduct_id == 1u32 {
                 h_pos = 1u32;
             }
@@ -471,11 +472,11 @@ fn ms2_ion_assign_kernel(
             if h_hi_abs > 65535u32 {
                 h_hi_abs = 65535u32;
             }
-            let mut accepted: u32 = 0u32;
-            let mut ambiguous: u32 = 0u32;
-            let mut stored: u32 = 0u32;
-            let mut k: u32 = 1u32;
-            let mut live: u32 = 1u32;
+            let mut accepted = 0u32;
+            let mut ambiguous = 0u32;
+            let mut stored = 0u32;
+            let mut k = 1u32;
+            let mut live = 1u32;
             while k <= visits && live == 1u32 {
                 // One visit: mixed-radix digits, carbon least significant
                 // (`ion_lane_visit` digits block, scalar-expanded).
@@ -499,9 +500,9 @@ fn ms2_ion_assign_kernel(
                 let d8 = tmp % r8;
                 tmp /= r8;
                 // Heavy mass, division-guarded (`ion_lane_visit` mass block).
-                let mut m: u32 = 0u32;
-                let mut mass_ok: u32 = 1u32;
-                let mut mi: u32 = 0u32;
+                let mut m = 0u32;
+                let mut mass_ok = 1u32;
+                let mut mi = 0u32;
                 while mi < 9u32 {
                     let mut d = d0;
                     if mi == 1u32 {
@@ -543,8 +544,8 @@ fn ms2_ion_assign_kernel(
                     mi += 1u32;
                 }
                 // Heavy rounding residual (`ion_lane_visit` residual block).
-                let mut res_heavy: u32 = 0u32;
-                let mut ei: u32 = 0u32;
+                let mut res_heavy = 0u32;
+                let mut ei = 0u32;
                 while ei < 9u32 {
                     let mut d = d0;
                     if ei == 1u32 {
@@ -578,12 +579,12 @@ fn ms2_ion_assign_kernel(
                 let gated = mass_ok == 1u32 && in_hi;
                 let below = m < lo_w;
                 let gap = lo_w - m;
-                let mut ceil_add: u32 = 0u32;
+                let mut ceil_add = 0u32;
                 if gap % 1007825u32 != 0u32 {
                     ceil_add = 1u32;
                 }
                 let ceil = gap / 1007825u32 + ceil_add;
-                let mut h_lo: u32 = 0u32;
+                let mut h_lo = 0u32;
                 if gated && below {
                     h_lo = ceil;
                 }
@@ -594,7 +595,7 @@ fn ms2_ion_assign_kernel(
                 }
                 let has = gated && h_lo <= h_hi;
                 let full_n = h_hi - h_lo + 1u32;
-                let mut want: u32 = 0u32;
+                let mut want = 0u32;
                 if has {
                     want = full_n;
                 }
@@ -604,7 +605,7 @@ fn ms2_ion_assign_kernel(
                 }
                 // Hydrogen hypotheses, at most three (`ion_lane_visit`
                 // hydrogen block, with the slot-guarded mass formation).
-                let mut hh: u32 = 0u32;
+                let mut hh = 0u32;
                 while hh < 3u32 {
                     let on = has && hh < cap_n;
                     let h = h_lo + hh;
@@ -614,7 +615,7 @@ fn ms2_ion_assign_kernel(
                     if slot_on {
                         let cand = m + h * 1007825u32;
                         let res = res_heavy + h * 33u32 + 421u32;
-                        let mut arith_add: u32 = 0u32;
+                        let mut arith_add = 0u32;
                         if res % 1000u32 != 0u32 {
                             arith_add = 1u32;
                         }
@@ -634,7 +635,7 @@ fn ms2_ion_assign_kernel(
                         }
                         if v == 1u32 && stored < j {
                             let w = ion_base + stored * 12u32;
-                            let mut di: u32 = 0u32;
+                            let mut di = 0u32;
                             while di < 9u32 {
                                 let mut d = d0;
                                 if di == 1u32 {
@@ -826,7 +827,7 @@ pub fn ion_assign<R: Runtime>(
     let per_lane = j.saturating_mul(12).saturating_add(64).max(1);
     let (count, dim, span) = launch_1d_spans(client, lanes, per_lane);
     unsafe {
-        ms2_ion_assign_kernel::launch_unchecked::<R>(
+        ms2_ion_assign_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -856,13 +857,13 @@ pub fn ion_assign<R: Runtime>(
 #[allow(clippy::too_many_arguments)]
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
-fn ms2_ion_label_mask_kernel<F: Float + CubeElement>(
-    ion_labels: &Array<u32>,
-    ion: &Array<u32>,
-    ion_meta: &Array<u32>,
-    kept: &Array<u32>,
-    label_mask: &mut Array<F>,
-    label_state: &mut Array<u32>,
+fn ms2_ion_label_mask_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    ion_labels: &[u32],
+    ion: &[u32],
+    ion_meta: &[u32],
+    kept: &[u32],
+    label_mask: &mut [F],
+    label_state: &mut [u32],
     f_dim: u32,
     n: u32,
     j: u32,
@@ -887,7 +888,7 @@ fn ms2_ion_label_mask_kernel<F: Float + CubeElement>(
         let im_base = apos * 4u32;
         let kept_base = (b * n + p) * 3u32;
         let mask_base = lane * width;
-        let mut zi: u32 = 0u32;
+        let mut zi = 0u32;
         while zi < width {
             label_mask[(mask_base + zi) as usize] = F::new(0.0_f32);
             zi += 1u32;
@@ -896,19 +897,19 @@ fn ms2_ion_label_mask_kernel<F: Float + CubeElement>(
         let raw = kept[kept_base as usize];
         if raw != 4294967295u32 {
             let kept_n = ion_meta[(im_base + 2u32) as usize];
-            let mut any_kept: u32 = 0u32;
-            let mut qq: u32 = 0u32;
+            let mut any_kept = 0u32;
+            let mut qq = 0u32;
             while qq < j && qq < kept_n {
                 let hb = ion_base + qq * 12u32;
-                let mut hit: u32 = 0u32;
-                let mut l: u32 = 0u32;
+                let mut hit = 0u32;
+                let mut l = 0u32;
                 while l < label_cap {
                     let lb = lab_base + l * 12u32;
                     if ion_labels[(lb + 11u32) as usize] != 0u32
                         && ion_labels[lb as usize] == raw
                     {
-                        let mut eq: u32 = 1u32;
-                        let mut e: u32 = 0u32;
+                        let mut eq = 1u32;
+                        let mut e = 0u32;
                         while e < 10u32 {
                             if ion[(hb + e) as usize] != ion_labels[(lb + 1u32 + e) as usize] {
                                 eq = 0u32;
@@ -931,19 +932,19 @@ fn ms2_ion_label_mask_kernel<F: Float + CubeElement>(
                 // True partial from the label matching itself (review
                 // finding A1): some label of this peak is kept while some
                 // label of the same peak is not among the kept hypotheses.
-                let mut any_dropped: u32 = 0u32;
-                let mut l2: u32 = 0u32;
+                let mut any_dropped = 0u32;
+                let mut l2 = 0u32;
                 while l2 < label_cap {
                     let lb2 = lab_base + l2 * 12u32;
                     if ion_labels[(lb2 + 11u32) as usize] != 0u32
                         && ion_labels[lb2 as usize] == raw
                     {
-                        let mut hit2: u32 = 0u32;
-                        let mut qq2: u32 = 0u32;
+                        let mut hit2 = 0u32;
+                        let mut qq2 = 0u32;
                         while qq2 < j && qq2 < kept_n {
                             let hb2 = ion_base + qq2 * 12u32;
-                            let mut eq2: u32 = 1u32;
-                            let mut e2: u32 = 0u32;
+                            let mut eq2 = 1u32;
+                            let mut e2 = 0u32;
                             while e2 < 10u32 {
                                 if ion[(hb2 + e2) as usize] != ion_labels[(lb2 + 1u32 + e2) as usize] {
                                     eq2 = 0u32;
@@ -967,8 +968,8 @@ fn ms2_ion_label_mask_kernel<F: Float + CubeElement>(
                     label_state[lane as usize] = 1u32;
                 }
             } else {
-                let mut any_label: u32 = 0u32;
-                let mut l: u32 = 0u32;
+                let mut any_label = 0u32;
+                let mut l = 0u32;
                 while l < label_cap {
                     let lb = lab_base + l * 12u32;
                     if ion_labels[(lb + 11u32) as usize] != 0u32
@@ -1097,7 +1098,7 @@ pub fn ion_label_mask<R: Runtime, E: FloatElem>(
     let per_lane = l.saturating_add(j + 1).max(1);
     let (count, dim, span) = launch_1d_spans(client, lanes, per_lane);
     unsafe {
-        ms2_ion_label_mask_kernel::launch_unchecked::<E, R>(
+        ms2_ion_label_mask_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -1134,11 +1135,11 @@ pub fn ion_label_mask<R: Runtime, E: FloatElem>(
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
 fn ms2_ion_evidence_kernel(
-    actions: &Array<u32>,
-    traj_slot: &Array<u32>,
-    ion: &Array<u32>,
-    ion_meta: &Array<u32>,
-    evidence: &mut Array<u32>,
+    actions: &[u32],
+    traj_slot: &[u32],
+    ion: &[u32],
+    ion_meta: &[u32],
+    evidence: &mut [u32],
     steps: u32,
     atoms_cap: u32,
     k_dim: u32,
@@ -1164,15 +1165,15 @@ fn ms2_ion_evidence_kernel(
         let length = actions[(abase + len_field) as usize];
         let status_w = actions[(abase + len_field + 1u32) as usize];
         // Bit 0 is `finished`.
-        let mut finished: u32 = 0u32;
+        let mut finished = 0u32;
         if status_w & 1u32 != 0u32 {
             finished = 1u32;
         }
         let slot = traj_slot[tbase as usize];
         let adduct_id = traj_slot[(tbase + 1u32) as usize];
-        let mut ha_pos: u32 = 0u32;
-        let mut ha_neg: u32 = 0u32;
-        let mut adduct_ok: u32 = 0u32;
+        let mut ha_pos = 0u32;
+        let mut ha_neg = 0u32;
+        let mut adduct_ok = 0u32;
         if adduct_id == 1u32 {
             ha_pos = 1u32;
             adduct_ok = 1u32;
@@ -1183,21 +1184,21 @@ fn ms2_ion_evidence_kernel(
         }
         // Trace decode: heavy counts, parent hydrogens and the
         // open-valence range.
-        let mut hc0: u32 = 0u32;
-        let mut hc1: u32 = 0u32;
-        let mut hc2: u32 = 0u32;
-        let mut hc3: u32 = 0u32;
-        let mut hc4: u32 = 0u32;
-        let mut hc5: u32 = 0u32;
-        let mut hc6: u32 = 0u32;
-        let mut hc7: u32 = 0u32;
-        let mut hc8: u32 = 0u32;
-        let mut hg: u32 = 0u32;
-        let mut c_lo: u32 = 0u32;
-        let mut c_hi: u32 = 0u32;
-        let mut n_atoms: u32 = 0u32;
+        let mut hc0 = 0u32;
+        let mut hc1 = 0u32;
+        let mut hc2 = 0u32;
+        let mut hc3 = 0u32;
+        let mut hc4 = 0u32;
+        let mut hc5 = 0u32;
+        let mut hc6 = 0u32;
+        let mut hc7 = 0u32;
+        let mut hc8 = 0u32;
+        let mut hg = 0u32;
+        let mut c_lo = 0u32;
+        let mut c_hi = 0u32;
+        let mut n_atoms = 0u32;
         let open_base = abase + steps * 4u32;
-        let mut s: u32 = 0u32;
+        let mut s = 0u32;
         while s < length {
             let tok = abase + s * 4u32;
             let kind = actions[tok as usize];
@@ -1235,7 +1236,7 @@ fn ms2_ion_evidence_kernel(
                 }
                 hg += ph;
                 let o = actions[(open_base + n_atoms) as usize];
-                let mut ceil_add: u32 = 0u32;
+                let mut ceil_add = 0u32;
                 if o % 3u32 != 0u32 {
                     ceil_add = 1u32;
                 }
@@ -1245,25 +1246,25 @@ fn ms2_ion_evidence_kernel(
             }
             s += 1u32;
         }
-        let mut ok: u32 = 0u32;
+        let mut ok = 0u32;
         if finished == 1u32 && adduct_ok == 1u32 {
             ok = 1u32;
         }
         // Match block (`evidence_match` with scalar-expanded `hc`).
-        let mut zi: u32 = 0u32;
+        let mut zi = 0u32;
         while zi < 18u32 {
             evidence[(ebase + zi) as usize] = 0u32;
             zi += 1u32;
         }
-        let mut valid: u32 = 0u32;
+        let mut valid = 0u32;
         if ok == 1u32 && slot < f_dim {
             valid = 1u32;
         }
-        let mut count: u32 = 0u32;
-        let mut recorded: u32 = 0u32;
-        let mut best: u32 = 0u32;
-        let mut incompl: u32 = 0u32;
-        let mut p: u32 = 0u32;
+        let mut count = 0u32;
+        let mut recorded = 0u32;
+        let mut best = 0u32;
+        let mut incompl = 0u32;
+        let mut p = 0u32;
         while p < n {
             if valid == 1u32 {
                 let apos = (b * f_dim + slot) * n + p;
@@ -1273,13 +1274,13 @@ fn ms2_ion_evidence_kernel(
                     incompl = 1u32;
                 }
                 let kept_n = ion_meta[(mbase + 2u32) as usize];
-                let mut bq: u32 = 0u32;
-                let mut bres: u32 = 0u32;
-                let mut found: u32 = 0u32;
-                let mut q: u32 = 0u32;
+                let mut bq = 0u32;
+                let mut bres = 0u32;
+                let mut found = 0u32;
+                let mut q = 0u32;
                 while q < kept_n {
                     let hb = ibase + q * 12u32;
-                    let mut eq: u32 = 1u32;
+                    let mut eq = 1u32;
                     if ion[hb as usize] != hc0 {
                         eq = 0u32;
                     }
@@ -1309,7 +1310,7 @@ fn ms2_ion_evidence_kernel(
                     }
                     if eq == 1u32 {
                         let ob = ion[(hb + 11u32) as usize];
-                        let mut rabs: u32 = 0u32;
+                        let mut rabs = 0u32;
                         if ob >= 2147483648u32 {
                             rabs = ob - 2147483648u32;
                         } else {
@@ -1329,7 +1330,7 @@ fn ms2_ion_evidence_kernel(
                     let lhs = hh + ha_neg;
                     let rhs = hg + ha_pos;
                     let ge = lhs >= rhs;
-                    let mut s_abs: u32 = 0u32;
+                    let mut s_abs = 0u32;
                     if ge {
                         s_abs = lhs - rhs;
                     } else {
@@ -1343,7 +1344,7 @@ fn ms2_ion_evidence_kernel(
                     if lim_hi > 2u32 {
                         lim_hi = 2u32;
                     }
-                    let mut base: u32 = 0u32;
+                    let mut base = 0u32;
                     if s_abs <= lim_lo {
                         base = 2u32;
                     } else if s_abs <= lim_hi {
@@ -1500,7 +1501,7 @@ pub fn ion_evidence<R: Runtime>(
     let per_lane = expect_stride.saturating_add(n.saturating_mul(j));
     let (count, dim, span) = launch_1d_spans(client, rows, per_lane.max(1));
     unsafe {
-        ms2_ion_evidence_kernel::launch_unchecked::<R>(
+        ms2_ion_evidence_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -1538,13 +1539,13 @@ pub fn ion_evidence<R: Runtime>(
 #[allow(clippy::too_many_arguments)]
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
-fn ms2_ion_evidence_scored_kernel<F: Float + CubeElement>(
-    actions: &Array<u32>,
-    traj_slot: &Array<u32>,
-    ion: &Array<u32>,
-    ion_meta: &Array<u32>,
-    log_prob: &Array<F>,
-    evidence: &mut Array<u32>,
+fn ms2_ion_evidence_scored_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    actions: &[u32],
+    traj_slot: &[u32],
+    ion: &[u32],
+    ion_meta: &[u32],
+    log_prob: &[F],
+    evidence: &mut [u32],
     steps: u32,
     atoms_cap: u32,
     k_dim: u32,
@@ -1569,15 +1570,15 @@ fn ms2_ion_evidence_scored_kernel<F: Float + CubeElement>(
         let len_field = steps * 4u32 + atoms_cap;
         let length = actions[(abase + len_field) as usize];
         let status_w = actions[(abase + len_field + 1u32) as usize];
-        let mut finished: u32 = 0u32;
+        let mut finished = 0u32;
         if status_w & 1u32 != 0u32 {
             finished = 1u32;
         }
         let slot = traj_slot[tbase as usize];
         let adduct_id = traj_slot[(tbase + 1u32) as usize];
-        let mut ha_pos: u32 = 0u32;
-        let mut ha_neg: u32 = 0u32;
-        let mut adduct_ok: u32 = 0u32;
+        let mut ha_pos = 0u32;
+        let mut ha_neg = 0u32;
+        let mut adduct_ok = 0u32;
         if adduct_id == 1u32 {
             ha_pos = 1u32;
             adduct_ok = 1u32;
@@ -1586,21 +1587,21 @@ fn ms2_ion_evidence_scored_kernel<F: Float + CubeElement>(
             ha_neg = 1u32;
             adduct_ok = 1u32;
         }
-        let mut hc0: u32 = 0u32;
-        let mut hc1: u32 = 0u32;
-        let mut hc2: u32 = 0u32;
-        let mut hc3: u32 = 0u32;
-        let mut hc4: u32 = 0u32;
-        let mut hc5: u32 = 0u32;
-        let mut hc6: u32 = 0u32;
-        let mut hc7: u32 = 0u32;
-        let mut hc8: u32 = 0u32;
-        let mut hg: u32 = 0u32;
-        let mut c_lo: u32 = 0u32;
-        let mut c_hi: u32 = 0u32;
-        let mut n_atoms: u32 = 0u32;
+        let mut hc0 = 0u32;
+        let mut hc1 = 0u32;
+        let mut hc2 = 0u32;
+        let mut hc3 = 0u32;
+        let mut hc4 = 0u32;
+        let mut hc5 = 0u32;
+        let mut hc6 = 0u32;
+        let mut hc7 = 0u32;
+        let mut hc8 = 0u32;
+        let mut hg = 0u32;
+        let mut c_lo = 0u32;
+        let mut c_hi = 0u32;
+        let mut n_atoms = 0u32;
         let open_base = abase + steps * 4u32;
-        let mut s: u32 = 0u32;
+        let mut s = 0u32;
         while s < length {
             let tok = abase + s * 4u32;
             let kind = actions[tok as usize];
@@ -1638,7 +1639,7 @@ fn ms2_ion_evidence_scored_kernel<F: Float + CubeElement>(
                 }
                 hg += ph;
                 let o = actions[(open_base + n_atoms) as usize];
-                let mut ceil_add: u32 = 0u32;
+                let mut ceil_add = 0u32;
                 if o % 3u32 != 0u32 {
                     ceil_add = 1u32;
                 }
@@ -1648,19 +1649,19 @@ fn ms2_ion_evidence_scored_kernel<F: Float + CubeElement>(
             }
             s += 1u32;
         }
-        let mut ok: u32 = 0u32;
+        let mut ok = 0u32;
         if finished == 1u32 && adduct_ok == 1u32 {
             ok = 1u32;
         }
         // Scored match block (`evidence_match_scored` with scalar-expanded
         // `hc` and top-E by log-probability). All buffer loads are
         // unconditional (clamped); masks apply at use.
-        let mut zi: u32 = 0u32;
+        let mut zi = 0u32;
         while zi < 18u32 {
             evidence[(ebase + zi) as usize] = 0u32;
             zi += 1u32;
         }
-        let mut valid: u32 = 0u32;
+        let mut valid = 0u32;
         if ok == 1u32 && slot < f_dim {
             valid = 1u32;
         }
@@ -1669,52 +1670,52 @@ fn ms2_ion_evidence_scored_kernel<F: Float + CubeElement>(
             slot_c = 0u32;
         }
         let width = j + 1u32;
-        let mut count: u32 = 0u32;
-        let mut best: u32 = 0u32;
-        let mut incompl: u32 = 0u32;
-        let mut tp0: u32 = 0u32;
-        let mut tp1: u32 = 0u32;
-        let mut tp2: u32 = 0u32;
-        let mut tp3: u32 = 0u32;
-        let mut th0: u32 = 0u32;
-        let mut th1: u32 = 0u32;
-        let mut th2: u32 = 0u32;
-        let mut th3: u32 = 0u32;
-        let mut ts0: u32 = 0u32;
-        let mut ts1: u32 = 0u32;
-        let mut ts2: u32 = 0u32;
-        let mut ts3: u32 = 0u32;
-        let mut tr0: u32 = 0u32;
-        let mut tr1: u32 = 0u32;
-        let mut tr2: u32 = 0u32;
-        let mut tr3: u32 = 0u32;
-        let neg_inf = F::new(-3.4028235e38);
+        let mut count = 0u32;
+        let mut best = 0u32;
+        let mut incompl = 0u32;
+        let mut tp0 = 0u32;
+        let mut tp1 = 0u32;
+        let mut tp2 = 0u32;
+        let mut tp3 = 0u32;
+        let mut th0 = 0u32;
+        let mut th1 = 0u32;
+        let mut th2 = 0u32;
+        let mut th3 = 0u32;
+        let mut ts0 = 0u32;
+        let mut ts1 = 0u32;
+        let mut ts2 = 0u32;
+        let mut ts3 = 0u32;
+        let mut tr0 = 0u32;
+        let mut tr1 = 0u32;
+        let mut tr2 = 0u32;
+        let mut tr3 = 0u32;
+        let neg_inf = F::new(-3.4028235e38_f32);
         let mut tl0 = neg_inf;
         let mut tl1 = neg_inf;
         let mut tl2 = neg_inf;
         let mut tl3 = neg_inf;
-        let mut kept_e: u32 = 0u32;
-        let mut p: u32 = 0u32;
+        let mut kept_e = 0u32;
+        let mut p = 0u32;
         while p < n {
             let apos = (b * f_dim + slot_c) * n + p;
             let ibase = apos * j * 12u32;
             let mbase = apos * 4u32;
             let st_w = ion_meta[(mbase + 3u32) as usize];
             let kept_n = ion_meta[(mbase + 2u32) as usize];
-            let mut is_inc: u32 = 0u32;
+            let mut is_inc = 0u32;
             if st_w != 0u32 {
                 is_inc = 1u32;
             }
             if valid == 1u32 && is_inc == 1u32 {
                 incompl = 1u32;
             }
-            let mut bq: u32 = 0u32;
-            let mut bres: u32 = 0u32;
-            let mut found: u32 = 0u32;
-            let mut q: u32 = 0u32;
+            let mut bq = 0u32;
+            let mut bres = 0u32;
+            let mut found = 0u32;
+            let mut q = 0u32;
             while q < kept_n {
                 let hb = ibase + q * 12u32;
-                let mut eq: u32 = 1u32;
+                let mut eq = 1u32;
                 if ion[hb as usize] != hc0 {
                     eq = 0u32;
                 }
@@ -1744,7 +1745,7 @@ fn ms2_ion_evidence_scored_kernel<F: Float + CubeElement>(
                 }
                 if eq == 1u32 {
                     let ob = ion[(hb + 11u32) as usize];
-                    let mut rabs: u32 = 0u32;
+                    let mut rabs = 0u32;
                     if ob >= 2147483648u32 {
                         rabs = ob - 2147483648u32;
                     } else {
@@ -1763,7 +1764,7 @@ fn ms2_ion_evidence_scored_kernel<F: Float + CubeElement>(
             let lhs = hh + ha_neg;
             let rhs = hg + ha_pos;
             let ge = lhs >= rhs;
-            let mut s_abs: u32 = 0u32;
+            let mut s_abs = 0u32;
             if ge {
                 s_abs = lhs - rhs;
             } else {
@@ -1777,13 +1778,13 @@ fn ms2_ion_evidence_scored_kernel<F: Float + CubeElement>(
             if lim_hi > 2u32 {
                 lim_hi = 2u32;
             }
-            let mut base: u32 = 0u32;
+            let mut base = 0u32;
             if s_abs <= lim_lo {
                 base = 2u32;
             } else if s_abs <= lim_hi {
                 base = 1u32;
             }
-            let mut qual: u32 = 0u32;
+            let mut qual = 0u32;
             if found == 1u32 && base > 0u32 && valid == 1u32 {
                 qual = 1u32;
             }
@@ -1803,7 +1804,7 @@ fn ms2_ion_evidence_scored_kernel<F: Float + CubeElement>(
             }
             // Shift/residual for the record (dummy when unqualified; masked
             // by the same `qual` through `cand_lp` never inserting).
-            let mut shift_ob: u32 = 0u32;
+            let mut shift_ob = 0u32;
             if ge {
                 shift_ob = 2147483648u32 + s_abs;
             } else {
@@ -1812,7 +1813,7 @@ fn ms2_ion_evidence_scored_kernel<F: Float + CubeElement>(
             let resid_ob = ion[(hb_best + 11u32) as usize];
             // Insert into the sorted top-4 when qualified (strictly greater
             // displaces; ties keep the smaller peak position since `p` rises).
-            let mut do_ins: u32 = 0u32;
+            let mut do_ins = 0u32;
             if qual == 1u32 {
                 if kept_e < 4u32 {
                     do_ins = 1u32;
@@ -1823,7 +1824,7 @@ fn ms2_ion_evidence_scored_kernel<F: Float + CubeElement>(
             if do_ins == 1u32 {
                 // Find insertion position (first strictly smaller entry;
                 // append at `kept_e` when larger than none).
-                let mut at: u32 = 4u32;
+                let mut at = 4u32;
                 if kept_e >= 1u32 && cand_lp > tl0 {
                     at = 0u32;
                 } else if kept_e >= 2u32 && cand_lp > tl1 {
@@ -1973,7 +1974,7 @@ fn ms2_ion_evidence_scored_kernel<F: Float + CubeElement>(
         }
         // Write the ranked records (already sorted by probability): record
         // `r` at `ebase + 2 + r*4` as (peak, hyp, shift_ob, resid_ob).
-        let mut r: u32 = 0u32;
+        let mut r = 0u32;
         while r < kept_e {
             let w = ebase + 2u32 + r * 4u32;
             let mut pv: u32 = tp0;
@@ -2117,7 +2118,7 @@ pub fn ion_evidence_scored<R: Runtime, E: FloatElem>(
     let per_lane = expect_stride.saturating_add(n.saturating_mul(j));
     let (count, dim, span) = launch_1d_spans(client, rows, per_lane.max(1));
     unsafe {
-        ms2_ion_evidence_scored_kernel::launch_unchecked::<E, R>(
+        ms2_ion_evidence_scored_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -2150,9 +2151,9 @@ pub fn ion_evidence_scored<R: Runtime, E: FloatElem>(
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
 fn ms2_ion_traj_slot_kernel(
-    traj_alloc: &Array<u32>,
-    meta: &Array<u32>,
-    traj_slot: &mut Array<u32>,
+    traj_alloc: &[u32],
+    meta: &[u32],
+    traj_slot: &mut [u32],
     k_dim: u32,
     lanes: usize,
     span: usize,
@@ -2223,7 +2224,7 @@ pub fn ion_traj_slot<R: Runtime>(
     let client = traj_alloc.client();
     let (count, dim, span) = launch_1d_spans(client, rows, 12);
     unsafe {
-        ms2_ion_traj_slot_kernel::launch_unchecked::<R>(
+        ms2_ion_traj_slot_kernel::launch_unchecked(
             client,
             count,
             dim,
@@ -2247,13 +2248,13 @@ pub fn ion_traj_slot<R: Runtime>(
 #[allow(clippy::too_many_arguments)]
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
-fn ms2_ion_evidence_features_kernel<F: Float + CubeElement>(
-    evidence: &Array<u32>,
-    log_prob: &Array<F>,
-    traj_slot: &Array<u32>,
-    kept: &Array<u32>,
-    meta: &Array<u32>,
-    evidence_f: &mut Array<F>,
+fn ms2_ion_evidence_features_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    evidence: &[u32],
+    log_prob: &[F],
+    traj_slot: &[u32],
+    kept: &[u32],
+    meta: &[u32],
+    evidence_f: &mut [F],
     k_dim: u32,
     f_dim: u32,
     n: u32,
@@ -2273,18 +2274,18 @@ fn ms2_ion_evidence_features_kernel<F: Float + CubeElement>(
         let fbase = r * 2u32;
         let tbase = r * 2u32;
         let slot = traj_slot[tbase as usize];
-        let mut slot_c: u32 = 0u32;
+        let mut slot_c = 0u32;
         if slot < f_dim {
             slot_c = slot;
         }
         let width = j + 1u32;
         let count = evidence[(ebase + 1u32) as usize];
-        let neg_inf = F::new(-3.4028235e38);
+        let neg_inf = F::new(-3.4028235e38_f32);
         // Use a very small start for the minimum (large positive).
-        let big = F::new(3.4028235e38);
+        let big = F::new(3.4028235e38_f32);
         let mut max_lp = neg_inf;
         let mut min_unit = big;
-        let mut q: u32 = 0u32;
+        let mut q = 0u32;
         while q < 4u32 && q < count {
             let w = ebase + 2u32 + q * 4u32;
             let p = evidence[w as usize];
@@ -2303,7 +2304,7 @@ fn ms2_ion_evidence_features_kernel<F: Float + CubeElement>(
             let lo = mz % 10000u32;
             let qq = hi * ppm;
             let tol = qq / 1000u32 + ((qq % 1000u32) * 10000u32 + lo * ppm) / 10000000u32;
-            let mut tol_f = F::new(1.0);
+            let mut tol_f = F::new(1.0_f32);
             if tol > 1u32 {
                 // `tol` fits f32 exactly below 2^24; larger values lose
                 // integer precision but stay finite and positive, which is
@@ -2322,7 +2323,7 @@ fn ms2_ion_evidence_features_kernel<F: Float + CubeElement>(
                 tol_f = F::cast_from(tol);
             }
             let bias = 2147483648u32;
-            let mut rabs_u: u32 = 0u32;
+            let mut rabs_u = 0u32;
             if resid_ob >= bias {
                 rabs_u = resid_ob - bias;
             } else {
@@ -2336,8 +2337,8 @@ fn ms2_ion_evidence_features_kernel<F: Float + CubeElement>(
             q += 1u32;
         }
         if count == 0u32 {
-            evidence_f[fbase as usize] = F::new(0.0);
-            evidence_f[(fbase + 1u32) as usize] = F::new(1.0);
+            evidence_f[fbase as usize] = F::new(0.0_f32);
+            evidence_f[(fbase + 1u32) as usize] = F::new(1.0_f32);
         } else {
             // Non-finite guards by range (fast-math safe): NaN fails both
             // comparisons, so clamp via selection.
@@ -2345,11 +2346,11 @@ fn ms2_ion_evidence_features_kernel<F: Float + CubeElement>(
             let mut mu = min_unit;
             // If `max_lp` stayed at the sentinel (no valid lookup), use 0.
             if ml == neg_inf {
-                ml = F::new(0.0);
+                ml = F::new(0.0_f32);
             }
             // If `min_unit` stayed big (should not happen with count>0), use 1.
             if mu == big {
-                mu = F::new(1.0);
+                mu = F::new(1.0_f32);
             }
             evidence_f[fbase as usize] = ml;
             evidence_f[(fbase + 1u32) as usize] = mu;
@@ -2433,7 +2434,7 @@ pub fn ion_evidence_features<R: Runtime, E: FloatElem>(
     let client = evidence.client();
     let (count, dim, span) = launch_1d_spans(client, rows, 18);
     unsafe {
-        ms2_ion_evidence_features_kernel::launch_unchecked::<E, R>(
+        ms2_ion_evidence_features_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,

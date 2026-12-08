@@ -27,7 +27,7 @@ use super::*;
 
 /// The log-density (or log-mass) of `kind` at `x`.
 pub fn log_prob_of(x: f32, a: f32, b: f32, c: f32, nf: NonFinite, kind: u32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if (kind == 0) {
         // Normal(loc = a, scale = b).
         let z = (x - a) / b;
@@ -161,7 +161,7 @@ pub fn log_prob_of(x: f32, a: f32, b: f32, c: f32, nf: NonFinite, kind: u32) -> 
 /// Its own function because two callers need it: [`moment_of()`] and the score in
 /// [`log_prob_grad_of()`], which is the value minus this mean.
 pub fn cont_bernoulli_mean(t: f32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if f32::abs(t) > 0.02f32 {
         out = 1.0f32 / (-special::expm1_f32(-t)) - 1.0f32 / t;
     } else {
@@ -179,7 +179,7 @@ pub fn cont_bernoulli_mean(t: f32) -> f32 {
 pub fn cont_bernoulli_log_norm(logits: f32) -> f32 {
     let p = 1.0f32 / (1.0f32 + f32::exp(-logits));
     let d = p - 0.5f32;
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if f32::abs(d) > 1.0e-3f32 {
         out = f32::ln(f32::abs(f32::ln(1.0f32 - p) - f32::ln(p)))
             - f32::ln(f32::abs(1.0f32 - 2.0f32 * p));
@@ -200,7 +200,7 @@ pub fn cont_bernoulli_log_norm(logits: f32) -> f32 {
 /// formula, and it is what makes [`Kind::Gamma`], [`Kind::InverseGamma`] and
 /// [`Kind::Poisson`] answerable at all.
 pub fn gammainc_p(a: f32, x: f32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if x > 0.0f32 {
         // The factor both branches share, formed in the log so that a large `a`
         // does not overflow on the way to a result in `[0, 1]`.
@@ -208,7 +208,7 @@ pub fn gammainc_p(a: f32, x: f32) -> f32 {
         if x < a + 1.0f32 {
             let mut term = 1.0f32 / a;
             let mut sum = term;
-            let mut n: u32 = 1;
+            let mut n = 1u32;
             while n < 300u32 {
                 term = term * x / (a + n as f32);
                 sum += term;
@@ -230,7 +230,7 @@ pub fn gammainc_p(a: f32, x: f32) -> f32 {
             let mut cj = 1.0e30f32;
             let mut dj = 1.0f32 / bj;
             let mut h = dj;
-            let mut i: u32 = 1;
+            let mut i = 1u32;
             while i < 300u32 {
                 let fi = i as f32;
                 let an = fi * (a - fi);
@@ -264,7 +264,7 @@ pub fn gammainc_p(a: f32, x: f32) -> f32 {
 /// `NaN` where the distribution has no closed-form CDF; the host layer refuses those
 /// before it ever launches, so the value is never observed.
 pub fn cdf_of(x: f32, a: f32, b: f32, c: f32, nf: NonFinite, kind: u32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     out = nf.nan;
     if (kind == 0) {
         out = special::std_normal_cdf_f32((x - a) / b);
@@ -358,7 +358,7 @@ pub fn cdf_of(x: f32, a: f32, b: f32, c: f32, nf: NonFinite, kind: u32) -> f32 {
 ///
 /// `NaN` where there is no closed form, as in [`cdf_of()`].
 pub fn icdf_of(q: f32, a: f32, b: f32, c: f32, nf: NonFinite, kind: u32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     out = nf.nan;
     if (Kind::code_has_icdf(kind)) {
         out = closed_form_icdf_of(q, a, b, c, kind);
@@ -371,7 +371,7 @@ pub fn icdf_of(q: f32, a: f32, b: f32, c: f32, nf: NonFinite, kind: u32) -> f32 
 /// Split out so the samplers, which only ever invert kinds that have one, need no
 /// [`NonFinite`] to reach it.
 pub fn closed_form_icdf_of(q: f32, a: f32, b: f32, c: f32, kind: u32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if (kind == 0) {
         out = a + b * special::std_normal_icdf_f32(q);
     } else if (kind == 1) {
@@ -423,7 +423,7 @@ pub fn closed_form_icdf_of(q: f32, a: f32, b: f32, c: f32, kind: u32) -> f32 {
 /// ones, whose entropies have no elementary closed form. The host layer refuses
 /// those before launching.
 pub fn entropy_of(a: f32, b: f32, c: f32, nf: NonFinite, kind: u32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     out = nf.nan;
     if (kind == 0) {
         out = f32::ln(b) + special::HALF_LN_2PI + 0.5f32;
@@ -505,7 +505,7 @@ pub fn moment_of(
     kind: u32,
     which: u32,
 ) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     out = nf.nan;
     if (kind == 0) {
         if (which == 0) {
@@ -796,7 +796,7 @@ pub fn std_gamma_sample(
     wide: bool,
 ) -> f32 {
     let mut alpha = shape;
-    let mut boost: f32 = 1.0;
+    let mut boost = 1.0f32;
     if shape < 1.0f32 {
         alpha = shape + 1.0f32;
         let u = uniform_at(index, index_hi, base + MAX_TRIES, key_lo, key_hi, wide);
@@ -805,7 +805,7 @@ pub fn std_gamma_sample(
     let d = alpha - 1.0f32 / 3.0f32;
     let cc = 1.0f32 / f32::sqrt(9.0f32 * d);
     let mut acc = d;
-    let mut i: u32 = 0;
+    let mut i = 0u32;
     while i < MAX_TRIES {
         let bits = rng::draw_block(index, index_hi, base + i, key_lo, key_hi, wide);
         let z = special::std_normal_icdf_f32(rng::unit_open(bits.a));
@@ -818,7 +818,7 @@ pub fn std_gamma_sample(
         if root > 0.0f32 {
             let v = root * root * root;
             let z2 = z * z;
-            let mut taken: f32 = 0.0;
+            let mut taken = 0.0f32;
             if u < 1.0f32 - 0.0331f32 * z2 * z2 {
                 taken = 1.0f32;
             } else if f32::ln(u) < 0.5f32 * z2 + d * (1.0f32 - v + f32::ln(v)) {
@@ -851,13 +851,13 @@ pub fn poisson_sample(
     key_hi: u32,
     wide: bool,
 ) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if rate < 10.0f32 {
         let u = uniform_at(index, index_hi, base, key_lo, key_hi, wide);
-        let mut k: f32 = 0.0;
+        let mut k = 0.0f32;
         let mut term = f32::exp(-rate);
         let mut cum = term;
-        let mut i: u32 = 0;
+        let mut i = 0u32;
         while i < 200u32 {
             let mut next_k = k;
             let mut next_term = term;
@@ -885,19 +885,19 @@ pub fn poisson_sample(
         let v_r = 0.9277f32 - 3.6224f32 / (bb - 2.0f32);
         let log_rate = f32::ln(rate);
         let mut acc = f32::floor(rate);
-        let mut i: u32 = 0;
+        let mut i = 0u32;
         while i < MAX_TRIES {
             let bits = rng::draw_block(index, index_hi, base + i, key_lo, key_hi, wide);
             let u = rng::unit_open(bits.a) - 0.5f32;
             let v = rng::unit_open(bits.b);
             let us = 0.5f32 - f32::abs(u);
             let k = f32::floor((2.0f32 * aa / us + bb) * u + rate + 0.43f32);
-            let mut taken: f32 = 0.0;
+            let mut taken = 0.0f32;
             if us >= 0.07f32 && v <= v_r {
                 taken = 1.0f32;
             }
             if taken < 0.5f32 {
-                let mut usable: f32 = 1.0;
+                let mut usable = 1.0f32;
                 if k < 0.0f32 {
                     usable = 0.0f32;
                 }
@@ -948,7 +948,7 @@ pub fn binomial_sample(
 ) -> f32 {
     let raw_p = 1.0f32 / (1.0f32 + f32::exp(-logits));
     let mut p = raw_p;
-    let mut flip: f32 = 0.0;
+    let mut flip = 0.0f32;
     if raw_p > 0.5f32 {
         p = 1.0f32 - raw_p;
         flip = 1.0f32;
@@ -956,14 +956,14 @@ pub fn binomial_sample(
     let n = f32::floor(trials + 0.5f32);
     let q = 1.0f32 - p;
     let mean = n * p;
-    let mut draw: f32 = 0.0;
+    let mut draw = 0.0f32;
     if mean < 10.0f32 {
         let u = uniform_at(index, index_hi, base, key_lo, key_hi, wide);
         let ratio = p / q;
-        let mut k: f32 = 0.0;
+        let mut k = 0.0f32;
         let mut term = f32::exp(n * f32::ln(q));
         let mut cum = term;
-        let mut i: u32 = 0;
+        let mut i = 0u32;
         while i < 1000u32 {
             let mut next_k = k;
             let mut next_term = term;
@@ -1004,21 +1004,21 @@ pub fn binomial_sample(
                 + m * ln_p
                 + (n - m) * ln_q;
         let mut acc = m;
-        let mut i: u32 = 0;
+        let mut i = 0u32;
         while i < MAX_TRIES {
             let bits = rng::draw_block(index, index_hi, base + i, key_lo, key_hi, wide);
             let u = rng::unit_open(bits.a) - 0.5f32;
             let v = rng::unit_open(bits.b);
             let us = 0.5f32 - f32::abs(u);
             let k = f32::floor((2.0f32 * aa / us + bb) * u + centre);
-            let mut usable: f32 = 1.0;
+            let mut usable = 1.0f32;
             if k < 0.0f32 {
                 usable = 0.0f32;
             }
             if k > n {
                 usable = 0.0f32;
             }
-            let mut taken: f32 = 0.0;
+            let mut taken = 0.0f32;
             if usable > 0.5f32 {
                 if us >= 0.07f32 && v <= v_r {
                     taken = 1.0f32;
@@ -1076,7 +1076,7 @@ pub fn von_mises_sample(
     key_hi: u32,
     wide: bool,
 ) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if concentration < 1.0e-4f32 {
         out = special::PI
             * (2.0f32 * uniform_at(index, index_hi, base, key_lo, key_hi, wide) - 1.0f32);
@@ -1084,8 +1084,8 @@ pub fn von_mises_sample(
         let tau = 1.0f32 + f32::sqrt(1.0f32 + 4.0f32 * concentration * concentration);
         let rho = (tau - f32::sqrt(2.0f32 * tau)) / (2.0f32 * concentration);
         let r = (1.0f32 + rho * rho) / (2.0f32 * rho);
-        let mut acc: f32 = 0.0;
-        let mut i: u32 = 0;
+        let mut acc = 0.0f32;
+        let mut i = 0u32;
         while i < MAX_TRIES {
             let bits = rng::draw_block(index, index_hi, base + i, key_lo, key_hi, wide);
             let u1 = rng::unit_open(bits.a);
@@ -1094,7 +1094,7 @@ pub fn von_mises_sample(
             let z = f32::cos(special::PI * u1);
             let f = (1.0f32 + r * z) / (r + z);
             let cc = concentration * (r - f);
-            let mut taken: f32 = 0.0;
+            let mut taken = 0.0f32;
             if u2 < cc * (2.0f32 - cc) {
                 taken = 1.0f32;
             } else if f32::ln(cc / u2) + 1.0f32 - cc >= 0.0f32 {
@@ -1129,7 +1129,7 @@ pub fn wrap_angle(x: f32) -> f32 {
 /// [`Kind::lane_sampled`] is the list — and every other kind returns zero, which no
 /// caller ever sees because the host picks the path.
 pub fn sample_from_bits_of(bits: u32, a: f32, b: f32, c: f32, kind: u32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if (kind <= 11) {
         // Everything with an elementary quantile is sampled by inverting it: one
         // uniform, no rejection, and a draw that is a differentiable function of the
@@ -1176,7 +1176,7 @@ pub fn sample_of(
     kind: u32,
     wide: bool,
 ) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if (kind <= 11) {
         out = sample_from_bits_of(
             rng::draw_lane(index, index_hi, 0u32, key_lo, key_hi, wide),
@@ -1248,10 +1248,10 @@ pub fn sigmoid_f32(t: f32) -> f32 {
 /// where the density does extend continuously, which is exactly the case PyTorch's
 /// own `log_prob` covers by accepting a non-integer `value`.
 pub fn log_prob_grad_of(x: f32, a: f32, b: f32, c: f32, kind: u32) -> Grad4 {
-    let mut dx: f32 = 0.0;
-    let mut da: f32 = 0.0;
-    let mut db: f32 = 0.0;
-    let mut dc: f32 = 0.0;
+    let mut dx = 0.0f32;
+    let mut da = 0.0f32;
+    let mut db = 0.0f32;
+    let mut dc = 0.0f32;
     if (kind == 0) {
         let z = (x - a) / b;
         dx = -z / b;
@@ -1405,9 +1405,9 @@ pub fn log_prob_grad_of(x: f32, a: f32, b: f32, c: f32, kind: u32) -> Grad4 {
 /// distribution whose entropy is not implemented are `NaN`, matching [`entropy_of()`]
 /// so that a caller cannot silently differentiate something that was never computed.
 pub fn entropy_grad_of(a: f32, b: f32, c: f32, nf: NonFinite, kind: u32) -> Grad4 {
-    let mut da: f32 = 0.0;
-    let mut db: f32 = 0.0;
-    let mut dc: f32 = 0.0;
+    let mut da = 0.0f32;
+    let mut db = 0.0f32;
+    let mut dc = 0.0f32;
     da = nf.nan;
     db = nf.nan;
     if (kind == 0) {
@@ -1494,10 +1494,10 @@ pub fn entropy_grad_of(a: f32, b: f32, c: f32, nf: NonFinite, kind: u32) -> Grad
 /// variance in it. [`Kind::reparameterised`] says which kinds are covered; the rest
 /// leave every slot at zero, and the host layer refuses to build the node.
 pub fn icdf_grad_of(q: f32, a: f32, b: f32, c: f32, kind: u32) -> Grad4 {
-    let mut dq: f32 = 0.0;
-    let mut da: f32 = 0.0;
-    let mut db: f32 = 0.0;
-    let mut dc: f32 = 0.0;
+    let mut dq = 0.0f32;
+    let mut da = 0.0f32;
+    let mut db = 0.0f32;
+    let mut dc = 0.0f32;
     dc = 0.0f32;
     if (kind == 0) {
         let z = special::std_normal_icdf_f32(q);
@@ -1584,10 +1584,10 @@ pub fn rsample_grad_of(
     kind: u32,
     wide: bool,
 ) -> Grad4 {
-    let mut dq: f32 = 0.0;
-    let mut da: f32 = 0.0;
-    let mut db: f32 = 0.0;
-    let mut dc: f32 = 0.0;
+    let mut dq = 0.0f32;
+    let mut da = 0.0f32;
+    let mut db = 0.0f32;
+    let mut dc = 0.0f32;
     if (kind <= 11) {
         let u = uniform_at(index, index_hi, 0u32, key_lo, key_hi, wide);
         let g = icdf_grad_of(u, a, b, c, kind);

@@ -2,7 +2,7 @@
 name = "mamba3-rl"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 description = "Python bindings for mamba3's reinforcement learning stack: recurrent actor-critic policies, on-device rollouts, PPO and imitation learning."
 repository = "https://github.com/BectorVoom/mamba-trainer"
@@ -50,3 +50,7 @@ hip = ["mamba3/hip"]
 [profile.release]
 opt-level = 3
 lto = "thin"
+
+# Apply the same HIP WMMA lane fix as the Rust and finance workspaces.
+[patch.crates-io]
+cubecl-cpp = { path = "../../vendor/cubecl-cpp" }

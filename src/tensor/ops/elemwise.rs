@@ -28,6 +28,7 @@
 //! once per element ([`vectorise_broadcast`]).
 
 use cubecl::prelude::*;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::{FloatElem, launch_1d, line_size_for};
 use crate::error::{Error, Result};
@@ -41,8 +42,8 @@ use crate::tensor::shape::{Shape, pack_broadcast_meta};
 /// stride of `0` there means one operand repeats a single value across the whole
 /// vector, which a vector load cannot express. Every stride above the trailing axis
 /// is a multiple of its extent, hence of the width, so rescaling them is exact.
-fn vectorise_broadcast<R: Runtime, E: FloatElem>(
-    client: &ComputeClient<R>,
+fn vectorise_broadcast<E: FloatElem>(
+    client: &Client,
     out: &Shape,
     lhs_strides: &[usize],
     rhs_strides: &[usize],
@@ -55,7 +56,7 @@ fn vectorise_broadcast<R: Runtime, E: FloatElem>(
     if lhs_strides[last] != 1 || rhs_strides[last] != 1 {
         return scalar();
     }
-    let line = line_size_for::<R, E>(client, out.dim(last));
+    let line = line_size_for::<E>(client, out.dim(last));
     if line == 1 {
         return scalar();
     }
@@ -78,11 +79,8 @@ fn vectorise_broadcast<R: Runtime, E: FloatElem>(
 ///
 /// Buffers are still bound with their scalar element count — CubeCL divides that by
 /// the vector width to get the number of vectors a kernel sees.
-fn flat_launch<R: Runtime, E: FloatElem>(
-    client: &ComputeClient<R>,
-    n: usize,
-) -> (usize, CubeCount, CubeDim) {
-    let line = line_size_for::<R, E>(client, n);
+fn flat_launch<E: FloatElem>(client: &Client, n: usize) -> (usize, CubeCount, CubeDim) {
+    let line = line_size_for::<E>(client, n);
     let (count, dim) = launch_1d(client, n / line, line);
     (line, count, dim)
 }
@@ -92,7 +90,10 @@ fn flat_launch<R: Runtime, E: FloatElem>(
 // ---------------------------------------------------------------------------
 
 #[cube(launch_unchecked)]
-fn fill_kernel<F: Float + CubeElement, N: Size>(output: &mut Array<Vector<F, N>>, value: F) {
+fn fill_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    output: &mut [Vector<F, N>],
+    value: F,
+) {
     if ABSOLUTE_POS < output.len() {
         output[ABSOLUTE_POS] = Vector::<F, N>::new(value);
     }
@@ -105,9 +106,9 @@ pub fn fill_<R: Runtime, E: FloatElem>(out: &Tensor<R, E>, value: f32) {
     if n == 0 {
         return;
     }
-    let (line, count, dim) = flat_launch::<R, E>(out.client(), n);
+    let (line, count, dim) = flat_launch::<E>(out.client(), n);
     unsafe {
-        fill_kernel::launch_unchecked::<E, R>(
+        fill_kernel::launch_unchecked::<E>(
             out.client(),
             count,
             dim,
@@ -123,9 +124,13 @@ pub fn fill_<R: Runtime, E: FloatElem>(out: &Tensor<R, E>, value: f32) {
 // ---------------------------------------------------------------------------
 
 #[cube(launch_unchecked)]
-fn cast_kernel<F1: Float + CubeElement, F2: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F1, N>>,
-    output: &mut Array<Vector<F2, N>>,
+fn cast_kernel<
+    F1: Float + CubeElement + LaunchArg<RuntimeArg = F1>,
+    F2: Float + CubeElement + LaunchArg<RuntimeArg = F2>,
+    N: Size,
+>(
+    input: &[Vector<F1, N>],
+    output: &mut [Vector<F2, N>],
 ) {
     if ABSOLUTE_POS < output.len() {
         output[ABSOLUTE_POS] = Vector::<F2, N>::cast_from(input[ABSOLUTE_POS]);
@@ -144,11 +149,10 @@ pub fn cast<R: Runtime, E1: FloatElem, E2: FloatElem>(input: &Tensor<R, E1>) -> 
     }
     // Both sides read and write vectors of the same element count, so the width
     // has to be one the device supports for *both* element types.
-    let line =
-        line_size_for::<R, E1>(input.client(), n).min(line_size_for::<R, E2>(input.client(), n));
+    let line = line_size_for::<E1>(input.client(), n).min(line_size_for::<E2>(input.client(), n));
     let (count, dim) = launch_1d(input.client(), n / line, line);
     unsafe {
-        cast_kernel::launch_unchecked::<E1, E2, R>(
+        cast_kernel::launch_unchecked::<E1, E2>(
             input.client(),
             count,
             dim,
@@ -167,9 +171,9 @@ pub fn cast<R: Runtime, E1: FloatElem, E2: FloatElem>(input: &Tensor<R, E1>) -> 
 macro_rules! unary_op {
     ($(#[$meta:meta])* $name:ident, $kernel:ident, |$x:ident| $body:expr) => {
         #[cube(launch_unchecked)]
-        fn $kernel<F: Float + CubeElement, N: Size>(
-            input: &Array<Vector<F, N>>,
-            output: &mut Array<Vector<F, N>>,
+        fn $kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+            input: &[Vector<F, N>],
+            output: &mut [Vector<F, N>],
         ) {
             if ABSOLUTE_POS < output.len() {
                 let $x = input[ABSOLUTE_POS];
@@ -177,6 +181,9 @@ macro_rules! unary_op {
             }
         }
 
+        unary_op!(@host $(#[$meta])* $name, $kernel);
+    };
+    (@host $(#[$meta:meta])* $name:ident, $kernel:ident) => {
         $(#[$meta])*
         pub fn $name<R: Runtime, E: FloatElem>(input: &Tensor<R, E>) -> Tensor<R, E> {
             let _op = crate::backend::tally_op_scope(stringify!($name));
@@ -185,9 +192,9 @@ macro_rules! unary_op {
             if n == 0 {
                 return out;
             }
-            let (line, count, dim) = flat_launch::<R, E>(input.client(), n);
+            let (line, count, dim) = flat_launch::<E>(input.client(), n);
             unsafe {
-                $kernel::launch_unchecked::<E, R>(
+                $kernel::launch_unchecked::<E>(
                     input.client(),
                     count,
                     dim,
@@ -203,74 +210,134 @@ macro_rules! unary_op {
 
 unary_op!(
     /// Bit-for-bit copy into a fresh buffer.
-    identity, identity_kernel, |x| x);
+    identity,
+    identity_kernel,
+    |x| x
+);
 unary_op!(
     /// `-x`
     ///
     /// Written as a multiply because CubeCL's C++ backends (CUDA, HIP) emit their
     /// vector types as plain structs and give them no unary `operator-`; scaling by
     /// `-1` is exact for floats, including the sign of zero.
-    neg, neg_kernel, |x| x * Vector::<F, N>::new(F::new(-1.0_f32)));
+    neg,
+    neg_kernel,
+    |x| x * Vector::<F, N>::new(F::new(-1.0_f32))
+);
 unary_op!(
     /// `exp(x)`
-    exp, exp_kernel, |x| x.exp());
+    exp,
+    exp_kernel,
+    |x| x.exp()
+);
 unary_op!(
     /// Natural logarithm.
-    log, log_kernel, |x| x.ln());
+    log,
+    log_kernel,
+    |x| x.ln()
+);
 unary_op!(
     /// `sqrt(x)`
-    sqrt, sqrt_kernel, |x| x.sqrt());
+    sqrt,
+    sqrt_kernel,
+    |x| x.sqrt()
+);
 unary_op!(
     /// `1/sqrt(x)`
     ///
     /// Spelled out rather than `inverse_sqrt`: HIP resolves a vectorised `rsqrt` to
     /// the `double` overload, and the result then fails to narrow inside the
     /// initializer list CubeCL builds its vector types from.
-    rsqrt, rsqrt_kernel, |x| Vector::<F, N>::new(F::new(1.0_f32)) / x.sqrt());
+    rsqrt,
+    rsqrt_kernel,
+    |x| Vector::<F, N>::new(F::new(1.0_f32)) / x.sqrt()
+);
 unary_op!(
     /// `1/x`
-    recip, recip_kernel, |x| x.recip());
+    recip,
+    recip_kernel,
+    |x| x.recip()
+);
 unary_op!(
     /// `|x|`
-    abs, abs_kernel, |x| x.abs());
+    abs,
+    abs_kernel,
+    |x| x.abs()
+);
 unary_op!(
     /// `tanh(x)`
-    tanh, tanh_kernel, |x| x.tanh());
+    tanh,
+    tanh_kernel,
+    |x| x.tanh()
+);
 unary_op!(
     /// `sin(x)`
-    sin, sin_kernel, |x| x.sin());
+    sin,
+    sin_kernel,
+    |x| x.sin()
+);
 unary_op!(
     /// `cos(x)`
-    cos, cos_kernel, |x| x.cos());
+    cos,
+    cos_kernel,
+    |x| x.cos()
+);
 unary_op!(
     /// Gauss error function.
-    erf, erf_kernel, |x| x.erf());
+    erf,
+    erf_kernel,
+    |x| x.erf()
+);
 unary_op!(
     /// Round half away from zero. Used by fake quantization; the straight-through
     /// estimator lives in the autodiff layer.
-    round, round_kernel, |x| x.round());
+    round,
+    round_kernel,
+    |x| x.round()
+);
 unary_op!(
     /// `floor(x)`
-    floor, floor_kernel, |x| x.floor());
+    floor,
+    floor_kernel,
+    |x| x.floor()
+);
 unary_op!(
     /// Logistic sigmoid.
-    sigmoid, sigmoid_kernel, |x| Vector::<F, N>::new(F::new(1.0_f32))
+    sigmoid,
+    sigmoid_kernel,
+    |x| Vector::<F, N>::new(F::new(1.0_f32))
         / (Vector::<F, N>::new(F::new(1.0_f32))
-            + (x * Vector::<F, N>::new(F::new(-1.0_f32))).exp()));
+            + (x * Vector::<F, N>::new(F::new(-1.0_f32))).exp())
+);
 unary_op!(
     /// `max(x, 0)`
-    relu, relu_kernel, |x| x.max(Vector::<F, N>::new(F::new(0.0_f32))));
-unary_op!(
-/// `-1`, `0` or `1`.
-sign, sign_kernel, |x| select_many(
-    x.greater_than(Vector::<F, N>::new(F::new(0.0_f32))),
-    Vector::<F, N>::new(F::new(1.0_f32)),
-    select_many(
-        x.less_than(Vector::<F, N>::new(F::new(0.0_f32))),
-        Vector::<F, N>::new(F::new(-1.0_f32)),
-        Vector::<F, N>::new(F::new(0.0_f32))
-    )
-));
+    relu,
+    relu_kernel,
+    |x| x.max(Vector::<F, N>::new(F::new(0.0_f32)))
+);
+#[cube(launch_unchecked)]
+fn sign_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
+) {
+    if ABSOLUTE_POS < output.len() {
+        let x = input[ABSOLUTE_POS];
+        output[ABSOLUTE_POS] = select_many(
+            x.greater_than(&Vector::<F, N>::new(F::new(0.0_f32))),
+            Vector::<F, N>::new(F::new(1.0_f32)),
+            select_many(
+                x.less_than(&Vector::<F, N>::new(F::new(0.0_f32))),
+                Vector::<F, N>::new(F::new(-1.0_f32)),
+                Vector::<F, N>::new(F::new(0.0_f32)),
+            ),
+        );
+    }
+}
+
+unary_op!(@host
+    /// `-1`, `0` or `1`.
+    sign, sign_kernel
+);
 
 // ---------------------------------------------------------------------------
 // Unary with scalar operands
@@ -279,9 +346,9 @@ sign, sign_kernel, |x| select_many(
 macro_rules! unary_scalar_op {
     ($(#[$meta:meta])* $name:ident, $kernel:ident, |$x:ident, $a:ident| $body:expr) => {
         #[cube(launch_unchecked)]
-        fn $kernel<F: Float + CubeElement, N: Size>(
-            input: &Array<Vector<F, N>>,
-            output: &mut Array<Vector<F, N>>,
+        fn $kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+            input: &[Vector<F, N>],
+            output: &mut [Vector<F, N>],
             scalar: F,
         ) {
             if ABSOLUTE_POS < output.len() {
@@ -291,6 +358,9 @@ macro_rules! unary_scalar_op {
             }
         }
 
+        unary_scalar_op!(@host $(#[$meta])* $name, $kernel);
+    };
+    (@host $(#[$meta:meta])* $name:ident, $kernel:ident) => {
         $(#[$meta])*
         pub fn $name<R: Runtime, E: FloatElem>(input: &Tensor<R, E>, scalar: f32) -> Tensor<R, E> {
             let _op = crate::backend::tally_op_scope(stringify!($name));
@@ -299,9 +369,9 @@ macro_rules! unary_scalar_op {
             if n == 0 {
                 return out;
             }
-            let (line, count, dim) = flat_launch::<R, E>(input.client(), n);
+            let (line, count, dim) = flat_launch::<E>(input.client(), n);
             unsafe {
-                $kernel::launch_unchecked::<E, R>(
+                $kernel::launch_unchecked::<E>(
                     input.client(),
                     count,
                     dim,
@@ -318,51 +388,116 @@ macro_rules! unary_scalar_op {
 
 unary_scalar_op!(
     /// `x + a`
-    add_scalar, add_scalar_kernel, |x, a| x + a);
+    add_scalar,
+    add_scalar_kernel,
+    |x, a| x + a
+);
 unary_scalar_op!(
     /// `x * a`
-    mul_scalar, mul_scalar_kernel, |x, a| x * a);
+    mul_scalar,
+    mul_scalar_kernel,
+    |x, a| x * a
+);
 unary_scalar_op!(
     /// `a - x`
-    rsub_scalar, rsub_scalar_kernel, |x, a| a - x);
+    rsub_scalar,
+    rsub_scalar_kernel,
+    |x, a| a - x
+);
 unary_scalar_op!(
     /// `x ^ a`
-    powf_scalar, powf_scalar_kernel, |x, a| x.powf(a));
+    powf_scalar,
+    powf_scalar_kernel,
+    |x, a| x.powf(a)
+);
 unary_scalar_op!(
     /// `max(x, a)`
-    clamp_min, clamp_min_kernel, |x, a| x.max(a));
+    clamp_min,
+    clamp_min_kernel,
+    |x, a| x.max(a)
+);
 unary_scalar_op!(
     /// `min(x, a)`
-    clamp_max, clamp_max_kernel, |x, a| x.min(a));
-unary_scalar_op!(
-/// `1` where `x > a`, else `0`.
-gt_scalar, gt_scalar_kernel, |x, a| select_many(
-    x.greater_than(a),
-    Vector::<F, N>::new(F::new(1.0_f32)),
-    Vector::<F, N>::new(F::new(0.0_f32))
-));
-unary_scalar_op!(
-/// `1` where `x < a`, else `0`.
-lt_scalar, lt_scalar_kernel, |x, a| select_many(
-    x.less_than(a),
-    Vector::<F, N>::new(F::new(1.0_f32)),
-    Vector::<F, N>::new(F::new(0.0_f32))
-));
-unary_scalar_op!(
-    /// `x` reduced into `[-a/2, a/2)` by subtracting whole multiples of `a`.
-    wrap_to, wrap_to_kernel, |x, a| x - (x / a).round() * a);
-unary_scalar_op!(
-/// `1` where `x == a`, else `0`.
-eq_scalar, eq_scalar_kernel, |x, a| select_many(
-    x.equal(a),
-    Vector::<F, N>::new(F::new(1.0_f32)),
-    Vector::<F, N>::new(F::new(0.0_f32))
-));
+    clamp_max,
+    clamp_max_kernel,
+    |x, a| x.min(a)
+);
+#[cube(launch_unchecked)]
+fn gt_scalar_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
+    scalar: F,
+) {
+    if ABSOLUTE_POS < output.len() {
+        let x = input[ABSOLUTE_POS];
+        let a = Vector::<F, N>::new(scalar);
+        output[ABSOLUTE_POS] = select_many(
+            x.greater_than(&a),
+            Vector::<F, N>::new(F::new(1.0_f32)),
+            Vector::<F, N>::new(F::new(0.0_f32)),
+        );
+    }
+}
+
+unary_scalar_op!(@host
+    /// `1` where `x > a`, else `0`.
+    gt_scalar, gt_scalar_kernel
+);
 
 #[cube(launch_unchecked)]
-fn clamp_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    output: &mut Array<Vector<F, N>>,
+fn lt_scalar_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
+    scalar: F,
+) {
+    if ABSOLUTE_POS < output.len() {
+        let x = input[ABSOLUTE_POS];
+        let a = Vector::<F, N>::new(scalar);
+        output[ABSOLUTE_POS] = select_many(
+            x.less_than(&a),
+            Vector::<F, N>::new(F::new(1.0_f32)),
+            Vector::<F, N>::new(F::new(0.0_f32)),
+        );
+    }
+}
+
+unary_scalar_op!(@host
+    /// `1` where `x < a`, else `0`.
+    lt_scalar, lt_scalar_kernel
+);
+
+unary_scalar_op!(
+    /// `x` reduced into `[-a/2, a/2)` by subtracting whole multiples of `a`.
+    wrap_to,
+    wrap_to_kernel,
+    |x, a| x - (x / a).round() * a
+);
+#[cube(launch_unchecked)]
+fn eq_scalar_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
+    scalar: F,
+) {
+    if ABSOLUTE_POS < output.len() {
+        let x = input[ABSOLUTE_POS];
+        let a = Vector::<F, N>::new(scalar);
+        output[ABSOLUTE_POS] = select_many(
+            x.equal(&a),
+            Vector::<F, N>::new(F::new(1.0_f32)),
+            Vector::<F, N>::new(F::new(0.0_f32)),
+        );
+    }
+}
+
+unary_scalar_op!(@host
+    /// `1` where `x == a`, else `0`.
+    eq_scalar, eq_scalar_kernel
+);
+
+#[cube(launch_unchecked)]
+fn clamp_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
     lo: F,
     hi: F,
 ) {
@@ -380,9 +515,9 @@ pub fn clamp<R: Runtime, E: FloatElem>(input: &Tensor<R, E>, lo: f32, hi: f32) -
     if n == 0 {
         return out;
     }
-    let (line, count, dim) = flat_launch::<R, E>(input.client(), n);
+    let (line, count, dim) = flat_launch::<E>(input.client(), n);
     unsafe {
-        clamp_kernel::launch_unchecked::<E, R>(
+        clamp_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
@@ -403,10 +538,10 @@ pub fn clamp<R: Runtime, E: FloatElem>(input: &Tensor<R, E>, lo: f32, hi: f32) -
 macro_rules! binary_op {
     ($(#[$meta:meta])* $name:ident, $flat:ident, $bcast:ident, |$a:ident, $b:ident| $body:expr) => {
         #[cube(launch_unchecked)]
-        fn $flat<F: Float + CubeElement, N: Size>(
-            lhs: &Array<Vector<F, N>>,
-            rhs: &Array<Vector<F, N>>,
-            output: &mut Array<Vector<F, N>>,
+        fn $flat<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+            lhs: &[Vector<F, N>],
+            rhs: &[Vector<F, N>],
+            output: &mut [Vector<F, N>],
         ) {
             if ABSOLUTE_POS < output.len() {
                 let $a = lhs[ABSOLUTE_POS];
@@ -416,11 +551,11 @@ macro_rules! binary_op {
         }
 
         #[cube(launch_unchecked)]
-        fn $bcast<F: Float + CubeElement, N: Size>(
-            lhs: &Array<Vector<F, N>>,
-            rhs: &Array<Vector<F, N>>,
-            output: &mut Array<Vector<F, N>>,
-            meta: &Array<u32>,
+        fn $bcast<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+            lhs: &[Vector<F, N>],
+            rhs: &[Vector<F, N>],
+            output: &mut [Vector<F, N>],
+            meta: &[u32],
             rank: usize,
         ) {
             if ABSOLUTE_POS < output.len() {
@@ -441,6 +576,9 @@ macro_rules! binary_op {
             }
         }
 
+        binary_op!(@host $(#[$meta])* $name, $flat, $bcast);
+    };
+    (@host $(#[$meta:meta])* $name:ident, $flat:ident, $bcast:ident) => {
         $(#[$meta])*
         pub fn $name<R: Runtime, E: FloatElem>(
             lhs: &Tensor<R, E>,
@@ -454,9 +592,9 @@ macro_rules! binary_op {
                     return Ok(out);
                 }
                 crate::backend::trace_shape!("TRACE {} {}", stringify!($name), lhs.shape);
-                let (line, count, dim) = flat_launch::<R, E>(lhs.client(), n);
+                let (line, count, dim) = flat_launch::<E>(lhs.client(), n);
                 unsafe {
-                    $flat::launch_unchecked::<E, R>(
+                    $flat::launch_unchecked::<E>(
                         lhs.client(),
                         count,
                         dim,
@@ -477,7 +615,7 @@ macro_rules! binary_op {
             if n == 0 {
                 return Ok(out);
             }
-            let (line, shape, lhs_strides, rhs_strides) = vectorise_broadcast::<R, E>(
+            let (line, shape, lhs_strides, rhs_strides) = vectorise_broadcast::<E>(
                 lhs.client(),
                 &out_shape,
                 &lhs.shape.broadcast_strides(&out_shape)?,
@@ -487,7 +625,7 @@ macro_rules! binary_op {
             let meta_handle = crate::backend::meta_handle(lhs.device(), &meta);
             let (count, dim) = launch_1d(lhs.client(), n / line, rank * line);
             unsafe {
-                $bcast::launch_unchecked::<E, R>(
+                $bcast::launch_unchecked::<E>(
                     lhs.client(),
                     count,
                     dim,
@@ -495,7 +633,7 @@ macro_rules! binary_op {
                     lhs.arg(),
                     rhs.arg(),
                     out.arg(),
-                    ArrayArg::from_raw_parts(meta_handle, meta.len()),
+                    BufferArg::from_raw_parts(meta_handle, meta.len()),
                     rank,
                 );
             }
@@ -506,33 +644,153 @@ macro_rules! binary_op {
 
 binary_op!(
     /// Elementwise sum with broadcasting.
-    add, add_flat_kernel, add_bcast_kernel, |a, b| a + b);
+    add,
+    add_flat_kernel,
+    add_bcast_kernel,
+    |a, b| a + b
+);
 binary_op!(
     /// Elementwise difference with broadcasting.
-    sub, sub_flat_kernel, sub_bcast_kernel, |a, b| a - b);
+    sub,
+    sub_flat_kernel,
+    sub_bcast_kernel,
+    |a, b| a - b
+);
 binary_op!(
     /// Elementwise product with broadcasting.
-    mul, mul_flat_kernel, mul_bcast_kernel, |a, b| a * b);
+    mul,
+    mul_flat_kernel,
+    mul_bcast_kernel,
+    |a, b| a * b
+);
 binary_op!(
     /// Elementwise quotient with broadcasting.
-    div, div_flat_kernel, div_bcast_kernel, |a, b| a / b);
+    div,
+    div_flat_kernel,
+    div_bcast_kernel,
+    |a, b| a / b
+);
 binary_op!(
     /// Elementwise maximum with broadcasting.
-    maximum, max_flat_kernel, max_bcast_kernel, |a, b| a.max(b));
+    maximum,
+    max_flat_kernel,
+    max_bcast_kernel,
+    |a, b| a.max(b)
+);
 binary_op!(
     /// Elementwise minimum with broadcasting.
-    minimum, min_flat_kernel, min_bcast_kernel, |a, b| a.min(b));
+    minimum,
+    min_flat_kernel,
+    min_bcast_kernel,
+    |a, b| a.min(b)
+);
 binary_op!(
     /// Elementwise power with broadcasting.
-    powf, powf_flat_kernel, powf_bcast_kernel, |a, b| a.powf(b));
-binary_op!(
-/// `1` where `lhs > rhs`, else `0`.
-greater, gt_flat_kernel, gt_bcast_kernel, |a, b| select_many(
-    a.greater_than(b),
-    Vector::<F, N>::new(F::new(1.0_f32)),
-    Vector::<F, N>::new(F::new(0.0_f32))
-));
-binary_op!(
+    powf,
+    powf_flat_kernel,
+    powf_bcast_kernel,
+    |a, b| a.powf(b)
+);
+#[cube(launch_unchecked)]
+fn gt_flat_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    lhs: &[Vector<F, N>],
+    rhs: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
+) {
+    if ABSOLUTE_POS < output.len() {
+        let a = lhs[ABSOLUTE_POS];
+        let b = rhs[ABSOLUTE_POS];
+        output[ABSOLUTE_POS] = select_many(
+            a.greater_than(&b),
+            Vector::<F, N>::new(F::new(1.0_f32)),
+            Vector::<F, N>::new(F::new(0.0_f32)),
+        );
+    }
+}
+
+#[cube(launch_unchecked)]
+fn gt_bcast_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    lhs: &[Vector<F, N>],
+    rhs: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
+    meta: &[u32],
+    rank: usize,
+) {
+    if ABSOLUTE_POS < output.len() {
+        let mut rem = ABSOLUTE_POS;
+        let mut lhs_off = 0usize;
+        let mut rhs_off = 0usize;
+        for i in 0..rank {
+            let d = rank - 1 - i;
+            let size = meta[1 + d] as usize;
+            let coord = rem % size;
+            rem /= size;
+            lhs_off += coord * meta[9 + d] as usize;
+            rhs_off += coord * meta[17 + d] as usize;
+        }
+        let a = lhs[lhs_off];
+        let b = rhs[rhs_off];
+        output[ABSOLUTE_POS] = select_many(
+            a.greater_than(&b),
+            Vector::<F, N>::new(F::new(1.0_f32)),
+            Vector::<F, N>::new(F::new(0.0_f32)),
+        );
+    }
+}
+
+binary_op!(@host
+    /// `1` where `lhs > rhs`, else `0`.
+    greater, gt_flat_kernel, gt_bcast_kernel
+);
+
+#[cube(launch_unchecked)]
+fn mask_logits_flat_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    lhs: &[Vector<F, N>],
+    rhs: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
+) {
+    if ABSOLUTE_POS < output.len() {
+        let a = lhs[ABSOLUTE_POS];
+        let b = rhs[ABSOLUTE_POS];
+        output[ABSOLUTE_POS] = select_many(
+            b.equal(&Vector::<F, N>::new(F::new(0.0_f32))),
+            Vector::<F, N>::new(F::min_value()),
+            a,
+        );
+    }
+}
+
+#[cube(launch_unchecked)]
+fn mask_logits_bcast_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    lhs: &[Vector<F, N>],
+    rhs: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
+    meta: &[u32],
+    rank: usize,
+) {
+    if ABSOLUTE_POS < output.len() {
+        let mut rem = ABSOLUTE_POS;
+        let mut lhs_off = 0usize;
+        let mut rhs_off = 0usize;
+        for i in 0..rank {
+            let d = rank - 1 - i;
+            let size = meta[1 + d] as usize;
+            let coord = rem % size;
+            rem /= size;
+            lhs_off += coord * meta[9 + d] as usize;
+            rhs_off += coord * meta[17 + d] as usize;
+        }
+        let a = lhs[lhs_off];
+        let b = rhs[rhs_off];
+        output[ABSOLUTE_POS] = select_many(
+            b.equal(&Vector::<F, N>::new(F::new(0.0_f32))),
+            Vector::<F, N>::new(F::min_value()),
+            a,
+        );
+    }
+}
+
+binary_op!(@host
 /// `logits` where `legal` is nonzero, and the most negative finite value
 /// of the element type (`f32::MIN` for `f32`) where it is exactly `0`.
 ///
@@ -548,19 +806,16 @@ binary_op!(
 /// and on wgpu the kernel silently produces zeros. A finite value also
 /// keeps `Σ p·log p` safe on its own: a masked term is `0 · MIN = 0`, not
 /// the `NaN` that `0 · -inf` would be.
-mask_logits, mask_logits_flat_kernel, mask_logits_bcast_kernel, |a, b| select_many(
-    b.equal(Vector::<F, N>::new(F::new(0.0_f32))),
-    Vector::<F, N>::new(F::min_value()),
-    a
-));
+    mask_logits, mask_logits_flat_kernel, mask_logits_bcast_kernel
+);
 
 /// Fused multiply-add over three same-shaped tensors: `a * b + c`.
 #[cube(launch_unchecked)]
-fn mul_add_kernel<F: Float + CubeElement, N: Size>(
-    a: &Array<Vector<F, N>>,
-    b: &Array<Vector<F, N>>,
-    c: &Array<Vector<F, N>>,
-    output: &mut Array<Vector<F, N>>,
+fn mul_add_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    a: &[Vector<F, N>],
+    b: &[Vector<F, N>],
+    c: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
 ) {
     if ABSOLUTE_POS < output.len() {
         output[ABSOLUTE_POS] = a[ABSOLUTE_POS] * b[ABSOLUTE_POS] + c[ABSOLUTE_POS];
@@ -582,9 +837,9 @@ pub fn mul_add<R: Runtime, E: FloatElem>(
     if n == 0 {
         return Ok(out);
     }
-    let (line, count, dim) = flat_launch::<R, E>(a.client(), n);
+    let (line, count, dim) = flat_launch::<E>(a.client(), n);
     unsafe {
-        mul_add_kernel::launch_unchecked::<E, R>(
+        mul_add_kernel::launch_unchecked::<E>(
             a.client(),
             count,
             dim,
@@ -603,10 +858,10 @@ pub fn mul_add<R: Runtime, E: FloatElem>(
 // ---------------------------------------------------------------------------
 
 #[cube(launch_unchecked)]
-fn expand_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    output: &mut Array<Vector<F, N>>,
-    meta: &Array<u32>,
+fn expand_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    output: &mut [Vector<F, N>],
+    meta: &[u32],
     rank: usize,
 ) {
     if ABSOLUTE_POS < output.len() {
@@ -640,19 +895,19 @@ pub fn expand<R: Runtime, E: FloatElem>(
         return Ok(out);
     }
     let (line, shape, strides, _) =
-        vectorise_broadcast::<R, E>(input.client(), target, &strides, &strides);
+        vectorise_broadcast::<E>(input.client(), target, &strides, &strides);
     let meta = pack_broadcast_meta(&shape, &strides, &strides);
     let meta_handle = crate::backend::meta_handle(input.device(), &meta);
     let (count, dim) = launch_1d(input.client(), n / line, rank * line);
     unsafe {
-        expand_kernel::launch_unchecked::<E, R>(
+        expand_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,
             line,
             input.arg(),
             out.arg(),
-            ArrayArg::from_raw_parts(meta_handle, meta.len()),
+            BufferArg::from_raw_parts(meta_handle, meta.len()),
             rank,
         );
     }
@@ -664,9 +919,9 @@ pub fn expand<R: Runtime, E: FloatElem>(
 // ---------------------------------------------------------------------------
 
 #[cube(launch_unchecked)]
-fn add_assign_kernel<F: Float + CubeElement, N: Size>(
-    target: &mut Array<Vector<F, N>>,
-    source: &Array<Vector<F, N>>,
+fn add_assign_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    target: &mut [Vector<F, N>],
+    source: &[Vector<F, N>],
 ) {
     if ABSOLUTE_POS < target.len() {
         target[ABSOLUTE_POS] += source[ABSOLUTE_POS];
@@ -686,9 +941,9 @@ pub fn add_assign_<R: Runtime, E: FloatElem>(target: &Tensor<R, E>, source: &Ten
     if n == 0 {
         return;
     }
-    let (line, count, dim) = flat_launch::<R, E>(target.client(), n);
+    let (line, count, dim) = flat_launch::<E>(target.client(), n);
     unsafe {
-        add_assign_kernel::launch_unchecked::<E, R>(
+        add_assign_kernel::launch_unchecked::<E>(
             target.client(),
             count,
             dim,
@@ -704,9 +959,9 @@ pub fn add_assign_<R: Runtime, E: FloatElem>(target: &Tensor<R, E>, source: &Ten
 // ---------------------------------------------------------------------------
 
 #[cube(launch_unchecked)]
-fn clear_rows_kernel<F: Float + CubeElement, N: Size>(
-    target: &mut Array<Vector<F, N>>,
-    mask: &Array<F>,
+fn clear_rows_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    target: &mut [Vector<F, N>],
+    mask: &[F],
     inner: usize,
 ) {
     if ABSOLUTE_POS < target.len() {
@@ -740,10 +995,10 @@ pub fn clear_rows_<R: Runtime, E: FloatElem>(
         )));
     }
     let inner = n / rows;
-    let line = line_size_for::<R, E>(target.client(), inner);
+    let line = line_size_for::<E>(target.client(), inner);
     let (count, dim) = launch_1d(target.client(), n / line, line);
     unsafe {
-        clear_rows_kernel::launch_unchecked::<E, R>(
+        clear_rows_kernel::launch_unchecked::<E>(
             target.client(),
             count,
             dim,

@@ -27,7 +27,7 @@
 use std::cell::Cell;
 use std::ops::ControlFlow;
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::{Var, no_grad};
 use crate::backend::{Device, FloatElem, tally_scope};

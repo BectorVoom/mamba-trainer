@@ -21,7 +21,7 @@
 //!   `BIG` constant can be out-ranked by a large embedding), then one reduction
 //!   and one multiply that zeroes a set with no entity at all.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::{Device, FloatElem};

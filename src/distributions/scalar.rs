@@ -6,7 +6,7 @@
 //! has its own, named after PyTorch's class and taking PyTorch's parameters in
 //! PyTorch's order.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::autograd::ops::reduce_grad_to;

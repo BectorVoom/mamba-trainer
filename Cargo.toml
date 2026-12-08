@@ -2,7 +2,7 @@
 name = "mamba3"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 description = "Mamba-3 state space models in Rust on CubeCL: training, QAT, LoRA and inference."
 repository = "https://github.com/BectorVoom/mamba-trainer"
@@ -11,7 +11,10 @@ keywords = ["mamba", "ssm", "gpu", "cubecl", "deep-learning"]
 categories = ["science", "algorithms"]
 
 [dependencies]
-cubecl = { version = "0.10.0", default-features = false, features = ["std", "stdlib"] }
+cubecl = { version = "0.11.4", default-features = false, features = ["std", "stdlib", "persistence"] }
+cubecl-runtime = { version = "0.11.4", default-features = false }
+cubecl-common = { version = "0.11.4", default-features = false }
+cubecl-environment = { version = "0.11.4", default-features = false }
 half = { version = "2.7", features = ["num-traits", "bytemuck"] }
 num-traits = "0.2"
 rand = "0.9"
@@ -21,7 +24,6 @@ serde_json = "1"
 thiserror = "2"
 bytemuck = "1"
 log = "0.4"
-cube-math = "0.1.0"
 
 [dev-dependencies]
 rand = "0.9"
@@ -232,5 +234,5 @@ path = "tests/ms2_enum_cache.rs"
 required-features = ["test-support", "backend"]
 
 [patch.crates-io]
-# One-line fix to the HIP WMMA lane indexing; see vendor/README.md.
+# HIP WMMA lane indexing fix, documented in vendor/README.md.
 cubecl-cpp = { path = "vendor/cubecl-cpp" }

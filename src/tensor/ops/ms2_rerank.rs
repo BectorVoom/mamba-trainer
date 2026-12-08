@@ -42,6 +42,7 @@
 #![allow(clippy::manual_range_contains, clippy::manual_is_multiple_of)]
 #![allow(clippy::manual_checked_ops)]
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d_spans};
@@ -56,9 +57,9 @@ use crate::tensor::ops::index::IdTensor;
 
 /// One guarded full-buffer read.
 #[cube]
-fn ms2_rerank_slot(buf: &Array<u32>, base: u32, idx: u32) -> u32 {
+fn ms2_rerank_slot(buf: &[u32], base: u32, idx: u32) -> u32 {
     let addr = base + idx;
-    let mut out: u32 = 0u32;
+    let mut out = 0u32;
     if (addr as usize) < buf.len() {
         out = buf[addr as usize];
     }
@@ -75,13 +76,13 @@ fn ms2_rerank_slot(buf: &Array<u32>, base: u32, idx: u32) -> u32 {
 #[allow(clippy::too_many_arguments)]
 #[allow(unused_assignments)]
 #[cube(launch_unchecked)]
-fn ms2_rerank_features_kernel<F: Float + CubeElement>(
-    actions: &Array<u32>,
-    scores: &Array<F>,
-    evidence: &Array<u32>,
-    evidence_f: &Array<F>,
-    features: &mut Array<F>,
-    feature_ok: &mut Array<u32>,
+fn ms2_rerank_features_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    actions: &[u32],
+    scores: &[F],
+    evidence: &[u32],
+    evidence_f: &[F],
+    features: &mut [F],
+    feature_ok: &mut [u32],
     record_stride: u32,
     steps: u32,
     atoms_cap: u32,
@@ -108,7 +109,7 @@ fn ms2_rerank_features_kernel<F: Float + CubeElement>(
         }
         // Finiteness is a range test: a NaN self-comparison is folded to
         // false by fast-math backends, so NaN would pass.
-        let mut good: u32 = 0u32;
+        let mut good = 0u32;
         if trace_v > F::new(-3.0e38_f32)
             && trace_v < F::new(3.0e38_f32)
             && formula_v > F::new(-3.0e38_f32)
@@ -125,8 +126,8 @@ fn ms2_rerank_features_kernel<F: Float + CubeElement>(
         let mut f6: F = F::new(0.0_f32);
         let mut f7: F = F::new(0.0_f32);
         if good == 1u32 {
-            let mut atoms: u32 = 0u32;
-            let mut s: u32 = 0u32;
+            let mut atoms = 0u32;
+            let mut s = 0u32;
             while s < steps {
                 let kind = ms2_rerank_slot(actions, abase, s * 4u32);
                 if s < length && kind == 2u32 {
@@ -134,8 +135,8 @@ fn ms2_rerank_features_kernel<F: Float + CubeElement>(
                 }
                 s += 1u32;
             }
-            let mut open: u32 = 0u32;
-            let mut a: u32 = 0u32;
+            let mut open = 0u32;
+            let mut a = 0u32;
             while a < atoms_cap {
                 open += ms2_rerank_slot(actions, abase, steps * 4u32 + a);
                 a += 1u32;
@@ -154,14 +155,14 @@ fn ms2_rerank_features_kernel<F: Float + CubeElement>(
                 max_lp = F::new(0.0_f32);
                 min_resid = F::new(1.0_f32);
             } else {
-                let mut max_ok: u32 = 0u32;
+                let mut max_ok = 0u32;
                 if max_lp > F::new(-3.0e38_f32) && max_lp < F::new(3.0e38_f32) {
                     max_ok = 1u32;
                 }
                 if max_ok == 0u32 {
                     max_lp = F::new(0.0_f32);
                 }
-                let mut resid_ok: u32 = 0u32;
+                let mut resid_ok = 0u32;
                 if min_resid > F::new(-3.0e38_f32) && min_resid < F::new(3.0e38_f32) {
                     resid_ok = 1u32;
                 }
@@ -303,7 +304,7 @@ pub fn features<R: Runtime, E: FloatElem>(
     let client = actions.client();
     let (count, dim, span) = launch_1d_spans(client, rows, record_stride);
     unsafe {
-        ms2_rerank_features_kernel::launch_unchecked::<E, R>(
+        ms2_rerank_features_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,

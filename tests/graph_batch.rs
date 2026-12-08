@@ -743,7 +743,7 @@ fn the_memory_estimate_is_within_reach_of_the_measurement() {
         let batch = epoch.batch(0).unwrap();
         let in_use = || {
             device.synchronize();
-            device.client().memory_usage().unwrap().bytes_in_use as usize
+            mamba3::backend::memory_snapshot(&device).unwrap().bytes_in_use as usize
         };
         let task = GraphTask::new(&model);
         // Warm, so the tuner's probes are not counted.

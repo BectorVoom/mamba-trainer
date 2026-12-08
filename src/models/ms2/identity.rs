@@ -429,7 +429,7 @@ pub fn graph_equal_lane(
     stack_base: u32,
     stack_stride: u32,
 ) -> u32 {
-    let mut layout_ok: u32 = 1u32;
+    let mut layout_ok = 1u32;
     // All layout validation BEFORE any address multiplication, by guarded
     // comparisons only (division-based guards, no `usize` addition): an
     // invalid layout returns unresolved (2), never a verdict, and never
@@ -449,7 +449,7 @@ pub fn graph_equal_lane(
     // `scratch_stride == bonds_cap * 3 + atoms_cap * 2`: the products below
     // run only on validated caps (atoms <= 32, bonds <= 39), so they cannot
     // overflow; anything else already failed above.
-    let mut expect_row: u32 = 0u32;
+    let mut expect_row = 0u32;
     if layout_ok == 1 {
         expect_row = bonds_cap * 3 + atoms_cap * 2;
     }
@@ -476,26 +476,26 @@ pub fn graph_equal_lane(
     // an oversized buffer narrows to nothing and fails the extents below.
     // Kernel and twin share this block line for line (the kernel's wrappers
     // checked the same lengths before any launch, so its narrows are exact).
-    let mut lens_ok: u32 = 1u32;
-    let mut actions_len: u32 = 0u32;
+    let mut lens_ok = 1u32;
+    let mut actions_len = 0u32;
     if (actions.len() as u64) > (u32::MAX as u64) {
         lens_ok = 0;
     } else {
         actions_len = actions.len() as u32;
     }
-    let mut hash_len: u32 = 0u32;
+    let mut hash_len = 0u32;
     if (graph_hash.len() as u64) > (u32::MAX as u64) {
         lens_ok = 0;
     } else {
         hash_len = graph_hash.len() as u32;
     }
-    let mut scratch_len: u32 = 0u32;
+    let mut scratch_len = 0u32;
     if (scratch.len() as u64) > (u32::MAX as u64) {
         lens_ok = 0;
     } else {
         scratch_len = scratch.len() as u32;
     }
-    let mut stack_len: u32 = 0u32;
+    let mut stack_len = 0u32;
     if (stack.len() as u64) > (u32::MAX as u64) {
         lens_ok = 0;
     } else {
@@ -534,11 +534,11 @@ pub fn graph_equal_lane(
     // Addresses form only on a valid layout (every product exact here),
     // else stay zero: every read below is guarded, and the verdict is
     // unresolved.
-    let mut abase_k: u32 = 0u32;
-    let mut abase_j: u32 = 0u32;
-    let mut sbase_k: u32 = 0u32;
-    let mut sbase_j: u32 = 0u32;
-    let mut len_field: u32 = 0u32;
+    let mut abase_k = 0u32;
+    let mut abase_j = 0u32;
+    let mut sbase_k = 0u32;
+    let mut sbase_j = 0u32;
+    let mut len_field = 0u32;
     if layout_ok == 1 {
         abase_k = record_k * record_stride;
         abase_j = record_j * record_stride;

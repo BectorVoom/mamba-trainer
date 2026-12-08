@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use mamba3::autograd::Var;
 use mamba3::backend::{Device, FloatElem};
-use mamba3::cubecl::prelude::Runtime;
+use mamba3::backends::Runtime;
 use mamba3::error::{Error, Result};
 use mamba3::nn::{Module, Param};
 use mamba3::tensor::Tensor;

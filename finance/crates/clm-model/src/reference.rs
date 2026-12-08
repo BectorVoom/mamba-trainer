@@ -2,7 +2,7 @@
 //! live [`MambaEncoder`]. The device forward is tested against it.
 
 use mamba3::backend::FloatElem;
-use mamba3::cubecl::prelude::Runtime;
+use mamba3::backends::Runtime;
 use mamba3::nn::{Linear, Param, RmsNorm};
 use mamba3::ssm::selective::{SelectiveDims, SelectiveInputs, selective_scan_reference};
 

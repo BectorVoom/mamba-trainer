@@ -25,6 +25,7 @@
 //! landed in, whether this step ended an episode), and the rows are short enough
 //! that the load is not what costs.
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d};
@@ -89,8 +90,8 @@ pub mod step {
     ///
     /// `sample` is comptime: `false` returns the `argmax` and ignores the seed.
     #[cube]
-    pub fn draw_action<F: Float + CubeElement>(
-        logits: &Array<F>,
+    pub fn draw_action<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+        logits: &[F],
         row: usize,
         classes: usize,
         inv_temperature: F,
@@ -118,9 +119,9 @@ pub mod step {
     /// a fused masked draw and an unfused `mask_logits` + [`draw_action`] are the
     /// same arithmetic on the same values.
     #[cube]
-    pub fn draw_action_masked<F: Float + CubeElement>(
-        logits: &Array<F>,
-        legal: &Array<F>,
+    pub fn draw_action_masked<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+        logits: &[F],
+        legal: &[F],
         legal_base: usize,
         row: usize,
         classes: usize,
@@ -146,9 +147,9 @@ pub mod step {
     /// Logit `i` of the row at `base`, or `F::min_value()` where a mask says it is
     /// illegal — never `-inf`, which WGSL cannot express as a constant.
     #[cube]
-    fn logit_at<F: Float + CubeElement>(
-        logits: &Array<F>,
-        legal: &Array<F>,
+    fn logit_at<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+        logits: &[F],
+        legal: &[F],
         base: usize,
         legal_base: usize,
         i: usize,
@@ -172,9 +173,9 @@ pub mod step {
     /// call either way.
     #[cube]
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_action_with_mask<F: Float + CubeElement>(
-        logits: &Array<F>,
-        legal: &Array<F>,
+    pub fn draw_action_with_mask<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+        logits: &[F],
+        legal: &[F],
         legal_base: usize,
         row: usize,
         classes: usize,
@@ -262,9 +263,9 @@ pub mod step {
     /// write its next observation over the row it was just handed: the only reader
     /// that still wants the old value is this copy, and it has already taken it.
     #[cube]
-    pub fn record_observation<F: Float + CubeElement>(
-        buffer: &mut Array<F>,
-        observation: &Array<F>,
+    pub fn record_observation<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+        buffer: &mut [F],
+        observation: &[F],
         env: usize,
         t: usize,
         steps: usize,
@@ -280,10 +281,10 @@ pub mod step {
     /// Record what the policy decided: the action, its log-probability and the
     /// critic's estimate for the observation it was chosen from.
     #[cube]
-    pub fn record_action<F: Float + CubeElement>(
-        actions: &mut Array<u32>,
-        log_probs: &mut Array<F>,
-        values: &mut Array<F>,
+    pub fn record_action<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+        actions: &mut [u32],
+        log_probs: &mut [F],
+        values: &mut [F],
         env: usize,
         t: usize,
         steps: usize,
@@ -303,10 +304,10 @@ pub mod step {
     /// that reads it before calling this writes the value its successor needs — one
     /// `[envs]` tensor for the life of the run rather than one per step.
     #[cube]
-    pub fn record_outcome<F: Float + CubeElement>(
-        rewards: &mut Array<F>,
-        dones: &mut Array<F>,
-        last_done: &mut Array<F>,
+    pub fn record_outcome<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+        rewards: &mut [F],
+        dones: &mut [F],
+        last_done: &mut [F],
         env: usize,
         t: usize,
         steps: usize,
@@ -326,10 +327,10 @@ pub mod step {
 /// fused kernel are provably drawing from the same distribution with the same
 /// arithmetic, rather than from two implementations that have to be shown to agree.
 #[cube(launch_unchecked)]
-fn categorical_kernel<F: Float + CubeElement>(
-    logits: &Array<F>,
-    actions: &mut Array<u32>,
-    logprobs: &mut Array<F>,
+fn categorical_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    logits: &[F],
+    actions: &mut [u32],
+    logprobs: &mut [F],
     classes: usize,
     inv_temperature: F,
     seed_lo: u32,
@@ -394,7 +395,7 @@ pub fn sample_categorical<R: Runtime, E: FloatElem>(
     let inv_temperature = if greedy { 1.0 } else { 1.0 / temperature };
     let (count, dim) = launch_1d(logits.client(), rows, classes * 3);
     unsafe {
-        categorical_kernel::launch_unchecked::<E, R>(
+        categorical_kernel::launch_unchecked::<E>(
             logits.client(),
             count,
             dim,
@@ -422,13 +423,13 @@ pub fn sample_categorical<R: Runtime, E: FloatElem>(
 /// many of them as the rollout was wide. Nothing here is a reduction, so no unit
 /// waits on another.
 #[cube(launch_unchecked)]
-fn gae_kernel<F: Float + CubeElement>(
-    rewards: &Array<F>,
-    values: &Array<F>,
-    dones: &Array<F>,
-    bootstrap: &Array<F>,
-    advantages: &mut Array<F>,
-    returns: &mut Array<F>,
+fn gae_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    rewards: &[F],
+    values: &[F],
+    dones: &[F],
+    bootstrap: &[F],
+    advantages: &mut [F],
+    returns: &mut [F],
     steps: usize,
     envs: usize,
     gamma: F,
@@ -538,7 +539,7 @@ pub fn generalized_advantage<R: Runtime, E: FloatElem>(
 
     let (count, dim) = launch_1d(rewards.client(), envs, steps);
     unsafe {
-        gae_kernel::launch_unchecked::<E, R>(
+        gae_kernel::launch_unchecked::<E>(
             rewards.client(),
             count,
             dim,
@@ -571,13 +572,13 @@ pub fn generalized_advantage<R: Runtime, E: FloatElem>(
 /// last reward has been added, so there is nothing to accumulate ahead of time the
 /// way GAE's bootstrap lets it walk backwards.
 #[cube(launch_unchecked)]
-fn episode_return_kernel<F: Float + CubeElement>(
-    rewards: &Array<F>,
-    dones: &Array<F>,
-    running_in: &Array<F>,
-    running_out: &mut Array<F>,
-    completed_sum: &mut Array<F>,
-    completed_count: &mut Array<F>,
+fn episode_return_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    rewards: &[F],
+    dones: &[F],
+    running_in: &[F],
+    running_out: &mut [F],
+    completed_sum: &mut [F],
+    completed_count: &mut [F],
     steps: usize,
     envs: usize,
 ) {
@@ -672,7 +673,7 @@ pub fn episode_returns<R: Runtime, E: FloatElem>(
     let completed_count = Tensor::empty(lanes, rewards.device());
     let (count, dim) = launch_1d(rewards.client(), envs, steps);
     unsafe {
-        episode_return_kernel::launch_unchecked::<E, R>(
+        episode_return_kernel::launch_unchecked::<E>(
             rewards.client(),
             count,
             dim,
@@ -698,9 +699,9 @@ pub fn episode_returns<R: Runtime, E: FloatElem>(
 // ---------------------------------------------------------------------------
 
 #[cube(launch_unchecked)]
-fn write_step_kernel<F: Float + CubeElement>(
-    buffer: &mut Array<F>,
-    step: &Array<F>,
+fn write_step_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    buffer: &mut [F],
+    step: &[F],
     steps: usize,
     width: usize,
     t: usize,
@@ -713,7 +714,7 @@ fn write_step_kernel<F: Float + CubeElement>(
 }
 
 #[cube(launch_unchecked)]
-fn write_step_ids_kernel(buffer: &mut Array<u32>, step: &Array<u32>, steps: usize, t: usize) {
+fn write_step_ids_kernel(buffer: &mut [u32], step: &[u32], steps: usize, t: usize) {
     if ABSOLUTE_POS < step.len() {
         buffer[ABSOLUTE_POS * steps + t] = step[ABSOLUTE_POS];
     }
@@ -757,7 +758,7 @@ pub fn write_step<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(buffer.client(), n, 1);
     unsafe {
-        write_step_kernel::launch_unchecked::<E, R>(
+        write_step_kernel::launch_unchecked::<E>(
             buffer.client(),
             count,
             dim,
@@ -797,7 +798,7 @@ pub fn write_step_ids<R: Runtime>(
     }
     let (count, dim) = launch_1d(buffer.client(), envs, 1);
     unsafe {
-        write_step_ids_kernel::launch_unchecked::<R>(
+        write_step_ids_kernel::launch_unchecked(
             buffer.client(),
             count,
             dim,
@@ -816,9 +817,9 @@ pub fn write_step_ids<R: Runtime>(
 
 #[cube(launch_unchecked)]
 fn mix_actions_kernel(
-    learner: &Array<u32>,
-    expert: &Array<u32>,
-    output: &mut Array<u32>,
+    learner: &[u32],
+    expert: &[u32],
+    output: &mut [u32],
     threshold: u32,
     seed_lo: u32,
     seed_hi: u32,
@@ -871,7 +872,7 @@ pub fn mix_actions<R: Runtime>(
     let threshold = (beta * 16_777_216.0).round() as u32;
     let (count, dim) = launch_1d(learner.client(), n, 1);
     unsafe {
-        mix_actions_kernel::launch_unchecked::<R>(
+        mix_actions_kernel::launch_unchecked(
             learner.client(),
             count,
             dim,
@@ -891,11 +892,11 @@ pub fn mix_actions<R: Runtime>(
 // ---------------------------------------------------------------------------
 
 #[cube(launch_unchecked)]
-fn agreement_kernel<F: Float + CubeElement>(
-    logits: &Array<F>,
-    actions: &Array<u32>,
-    weights: &Array<F>,
-    output: &mut Array<F>,
+fn agreement_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    logits: &[F],
+    actions: &[u32],
+    weights: &[F],
+    output: &mut [F],
     classes: usize,
     #[comptime] weighted: bool,
 ) {
@@ -973,7 +974,7 @@ pub fn agreement_weights<R: Runtime, E: FloatElem>(
     let weights_arg = weights.unwrap_or(logits);
     let (count, dim) = launch_1d(logits.client(), rows, classes);
     unsafe {
-        agreement_kernel::launch_unchecked::<E, R>(
+        agreement_kernel::launch_unchecked::<E>(
             logits.client(),
             count,
             dim,

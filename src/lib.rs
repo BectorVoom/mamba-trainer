@@ -81,6 +81,8 @@ pub mod train;
 
 /// Concrete runtime aliases for the backends enabled by feature flags.
 pub mod backends {
+    /// Runtime trait used by the backend types.
+    pub use cubecl_runtime::runtime::Runtime;
     /// Multi-threaded CPU runtime (MLIR/LLVM JIT).
     #[cfg(feature = "cpu")]
     pub type Cpu = cubecl::cpu::CpuRuntime;

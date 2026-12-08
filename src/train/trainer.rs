@@ -5,7 +5,7 @@
 //! batch. Language modelling, image classification, LoRA fine-tuning and QAT are
 //! all the same loop with a different `TrainStep`.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::FloatElem;
@@ -158,7 +158,10 @@ impl TrainerConfigBuilder {
             return Err(Error::config("learning rate must be positive"));
         }
         let scale = config.loss_scale;
-        if !((1.0..=65536.0).contains(&scale) && scale.fract() == 0.0 && (scale as u32).is_power_of_two()) {
+        if !((1.0..=65536.0).contains(&scale)
+            && scale.fract() == 0.0
+            && (scale as u32).is_power_of_two())
+        {
             return Err(Error::config(format!(
                 "loss scale {scale} is not a power of two in [1, 65536]"
             )));
@@ -267,8 +270,8 @@ pub(crate) fn backward_passes<R: Runtime, E: FloatElem, T: TrainStep<R, E>>(
             Ok((accumulated, losses))
         },
     )?;
-    let grads = accumulated
-        .ok_or_else(|| Error::config("an optimizer step needs at least one batch"))?;
+    let grads =
+        accumulated.ok_or_else(|| Error::config("an optimizer step needs at least one batch"))?;
     Ok((grads, losses))
 }
 
@@ -481,9 +484,19 @@ impl<R: Runtime, E: FloatElem, O: Optimizer<R, E>> Trainer<R, E, O> {
         // The report is of values read before the update: the update's own
         // launches are checked here, as the read after it does in `step`.
         if let Some(loss) = queued.losses.first() {
-            crate::backend::check_launches(loss.device())?;
+            let updated: Vec<_> = task
+                .parameters()
+                .iter()
+                .map(|param| param.value())
+                .collect();
+            crate::backend::check_buffers(
+                loss.device(),
+                updated.iter().map(|tensor| &tensor.handle),
+            )?;
         }
-        Ok(Some(self.report_steps(std::slice::from_ref(&queued), &values)[0]))
+        Ok(Some(
+            self.report_steps(std::slice::from_ref(&queued), &values)[0],
+        ))
     }
 
     /// The forward and backward passes of a step and its clip factor, queued.
@@ -503,7 +516,11 @@ impl<R: Runtime, E: FloatElem, O: Optimizer<R, E>> Trainer<R, E, O> {
         // whose kernels never ran would overwrite the weights with garbage that a
         // later error could no longer undo.
         if let Some(loss) = losses.first() {
-            crate::backend::check_launches(loss.device())?;
+            let buffers = losses
+                .iter()
+                .chain(grads.iter().map(|(_, gradient)| gradient))
+                .chain(scaling.as_ref().map(|s| &s.factor));
+            crate::backend::check_buffers(loss.device(), buffers.map(|tensor| &tensor.handle))?;
         }
         Ok(Prepared {
             average,
@@ -550,9 +567,8 @@ impl<R: Runtime, E: FloatElem, O: Optimizer<R, E>> Trainer<R, E, O> {
     /// Read the reports of steps [`Trainer::queue_step`] queued, oldest first,
     /// under one synchronisation, running the `on_step` callback for each.
     ///
-    /// The read checks first that every kernel queued so far actually ran, so a
-    /// step whose kernels failed to launch is an error rather than a report
-    /// computed from zeros.
+    /// Returns a backend error if any loss or gradient norm buffer could not
+    /// be produced.
     pub fn read_steps(&mut self, queued: &[QueuedStep<R, E>]) -> Result<Vec<StepInfo>> {
         let scalars: Vec<&Tensor<R, E>> = queued.iter().flat_map(QueuedStep::scalars).collect();
         let (_, values) = crate::tensor::ops::index::read_all(&[], &scalars)?;

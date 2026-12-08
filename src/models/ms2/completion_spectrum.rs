@@ -23,7 +23,7 @@
 //! All masses are integer micro-dalton (`u32`), as everywhere in
 //! [`chem`](super::chem).
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 use serde::{Deserialize, Serialize};
 
 use crate::autograd::Var;

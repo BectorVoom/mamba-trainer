@@ -8,7 +8,7 @@
 //! edge offsets, the number of labelled items per split, and the permutation
 //! back to the caller's node numbering.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::{Device, FloatElem};
 use crate::error::{Error, Result};

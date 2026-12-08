@@ -12,9 +12,9 @@
 [package]
 edition = "2024"
 name = "cubecl-cpp"
-version = "0.10.0"
+version = "0.11.4"
 authors = ["nathanielsimard <nathaniel.simard.42@gmail.com>"]
-build = false
+build = "build.rs"
 autolib = false
 autobins = false
 autoexamples = false
@@ -44,10 +44,13 @@ default = [
 ]
 hip = []
 metal = []
+pliron-dump = ["std"]
 std = [
     "cubecl-runtime/std",
     "cubecl-common/std",
     "cubecl-core/std",
+    "cubecl-opt/std",
+    "pliron/std",
 ]
 tracing = [
     "cubecl-runtime/tracing",
@@ -64,24 +67,44 @@ path = "src/lib.rs"
 version = "1.16.1"
 
 [dependencies.cubecl-common]
-version = "0.10.0"
+version = "0.11.4"
 default-features = false
 
 [dependencies.cubecl-core]
-version = "0.10.0"
+version = "0.11.4"
+features = ["amd"]
+default-features = false
+
+[dependencies.cubecl-environment]
+version = "0.11.4"
 default-features = false
 
 [dependencies.cubecl-opt]
-version = "0.10.0"
+version = "0.11.4"
 default-features = false
 
 [dependencies.cubecl-runtime]
-version = "0.10.0"
+version = "0.11.4"
 features = ["channel-mutex"]
 default-features = false
 
 [dependencies.derive-new]
 version = "0.7.0"
+default-features = false
+
+[dependencies.derive_more]
+version = "2"
+features = [
+    "not",
+    "add",
+    "mul",
+    "add_assign",
+    "mul_assign",
+    "display",
+    "debug",
+    "from",
+    "into",
+]
 default-features = false
 
 [dependencies.half]
@@ -94,15 +117,36 @@ features = [
 default-features = false
 
 [dependencies.itertools]
-version = "0.14.0"
+version = "0.15"
+features = ["use_alloc"]
 default-features = false
 
 [dependencies.log]
 version = "^0.4.22"
 default-features = false
 
+[dependencies.num-traits]
+version = "0.2.19"
+features = ["libm"]
+default-features = false
+
+[dependencies.paste]
+version = "1"
+
+[dependencies.pliron]
+version = "0.19"
+default-features = false
+
+[dependencies.sanitize-filename]
+version = "0.6"
+
+[dependencies.thiserror]
+version = "2"
+default-features = false
+
 [lints.clippy]
 doc_markdown = "warn"
+redundant_field_names = "allow"
 
 [lints.rust]
 warnings = "warn"

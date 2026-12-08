@@ -11,7 +11,7 @@
 //! [`read_all`]: crate::tensor::ops::index::read_all
 //! [`CandidateBatch`]: crate::models::ms2::contract::CandidateBatch
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use std::sync::{
     Arc,
@@ -4017,7 +4017,17 @@ impl<R: Runtime, E: FloatElem> Ms2Model<R, E> {
         if let Some(hook) = hook.as_mut() {
             hook(GenerateStage::AfterEncoder);
         }
-        crate::backend::check_launches(&device)?;
+        crate::backend::check_buffers(
+            &device,
+            [
+                &encoded.x.value.handle,
+                &encoded.valid.handle,
+                &encoded.memory.value.handle,
+                &encoded.memory_mask.handle,
+                &encoded.pool.value.handle,
+                &encoded.context.value.handle,
+            ],
+        )?;
         let metadata_blind = matches!(
             config.control,
             Control::MetadataOnly | Control::StructurePrior
@@ -4588,7 +4598,17 @@ impl<R: Runtime, E: FloatElem> Ms2Model<R, E> {
         if let Some(hook) = hook.as_mut() {
             hook(GenerateStage::AfterEncoder);
         }
-        crate::backend::check_launches(&device)?;
+        crate::backend::check_buffers(
+            &device,
+            [
+                &encoded.x.value.handle,
+                &encoded.valid.handle,
+                &encoded.memory.value.handle,
+                &encoded.memory_mask.handle,
+                &encoded.pool.value.handle,
+                &encoded.context.value.handle,
+            ],
+        )?;
         let metadata_blind = matches!(
             config.control,
             Control::MetadataOnly | Control::StructurePrior
@@ -4873,7 +4893,17 @@ impl<R: Runtime, E: FloatElem> Ms2Model<R, E> {
         if let Some(hook) = hook.as_mut() {
             hook(GenerateStage::AfterEncoder);
         }
-        crate::backend::check_launches(&device)?;
+        crate::backend::check_buffers(
+            &device,
+            [
+                &encoded.x.value.handle,
+                &encoded.valid.handle,
+                &encoded.memory.value.handle,
+                &encoded.memory_mask.handle,
+                &encoded.pool.value.handle,
+                &encoded.context.value.handle,
+            ],
+        )?;
         let metadata_blind = matches!(
             config.control,
             Control::MetadataOnly | Control::StructurePrior

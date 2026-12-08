@@ -25,7 +25,7 @@
 //! There is no second implementation: the API and the experiment both call
 //! [`run_mass_completion`].
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::Device;
 use crate::error::{Error, Result};

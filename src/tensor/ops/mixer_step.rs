@@ -31,6 +31,7 @@
 //! moves a quarter of it (the hidden state once each way over one buffer, and
 //! the previous outer product as its two factors).
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d_spans, line_size_for};
@@ -62,15 +63,15 @@ pub fn mixer_step_gather_supported<R: Runtime>(device: &crate::backend::Device<R
 /// the launcher picks a width that divides the row and both bands.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn mixer_step_act_kernel<F: Float + CubeElement, N: Size>(
-    proj: &Array<Vector<F, N>>,
-    history: &Array<Vector<F, N>>,
-    conv_w: &Array<Vector<F, N>>,
-    conv_b: &Array<Vector<F, N>>,
-    reset: &Array<F>,
-    parents: &Array<u32>,
-    act: &mut Array<Vector<F, N>>,
-    history_out: &mut Array<Vector<F, N>>,
+fn mixer_step_act_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    proj: &[Vector<F, N>],
+    history: &[Vector<F, N>],
+    conv_w: &[Vector<F, N>],
+    conv_b: &[Vector<F, N>],
+    reset: &[F],
+    parents: &[u32],
+    act: &mut [Vector<F, N>],
+    history_out: &mut [Vector<F, N>],
     width: usize,
     gate: usize,
     channels: usize,
@@ -139,21 +140,21 @@ fn mixer_step_act_kernel<F: Float + CubeElement, N: Size>(
 /// `angle`.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn mixer_step_coef_kernel<F: Float + CubeElement>(
-    proj: &Array<F>,
-    act: &Array<F>,
-    b_bias: &Array<F>,
-    c_bias: &Array<F>,
-    gain: &Array<F>,
-    dt_bias: &Array<F>,
-    a_log: &Array<F>,
-    d_skip: &Array<F>,
-    reset: &Array<F>,
-    prev_angle: &Array<F>,
-    parents: &Array<u32>,
-    bc: &mut Array<F>,
-    coef: &mut Array<F>,
-    angle: &mut Array<F>,
+fn mixer_step_coef_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    proj: &[F],
+    act: &[F],
+    b_bias: &[F],
+    c_bias: &[F],
+    gain: &[F],
+    dt_bias: &[F],
+    a_log: &[F],
+    d_skip: &[F],
+    reset: &[F],
+    prev_angle: &[F],
+    parents: &[u32],
+    bc: &mut [F],
+    coef: &mut [F],
+    angle: &mut [F],
     width: usize,
     heads: usize,
     head_dim: usize,
@@ -287,21 +288,21 @@ fn mixer_step_coef_kernel<F: Float + CubeElement>(
 /// head and one `plane_sum`), as in the plane RMS norm.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn mixer_step_coef_plane_kernel<F: Float + CubeElement>(
-    proj: &Array<F>,
-    act: &Array<F>,
-    b_bias: &Array<F>,
-    c_bias: &Array<F>,
-    gain: &Array<F>,
-    dt_bias: &Array<F>,
-    a_log: &Array<F>,
-    d_skip: &Array<F>,
-    reset: &Array<F>,
-    prev_angle: &Array<F>,
-    parents: &Array<u32>,
-    bc: &mut Array<F>,
-    coef: &mut Array<F>,
-    angle: &mut Array<F>,
+fn mixer_step_coef_plane_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    proj: &[F],
+    act: &[F],
+    b_bias: &[F],
+    c_bias: &[F],
+    gain: &[F],
+    dt_bias: &[F],
+    a_log: &[F],
+    d_skip: &[F],
+    reset: &[F],
+    prev_angle: &[F],
+    parents: &[u32],
+    bc: &mut [F],
+    coef: &mut [F],
+    angle: &mut [F],
     width: usize,
     heads: usize,
     head_dim: usize,
@@ -495,16 +496,16 @@ fn mixer_step_coef_plane_kernel<F: Float + CubeElement>(
 /// axis is walked in vectors, so `state_lines` is `state / N`.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn mixer_step_state_kernel<F: Float + CubeElement, N: Size>(
-    act: &Array<F>,
-    bc: &Array<Vector<F, N>>,
-    coef: &Array<F>,
-    h: &Array<Vector<F, N>>,
-    last_u: &Array<Vector<F, N>>,
-    parents: &Array<u32>,
-    h_out: &mut Array<Vector<F, N>>,
-    u_out: &mut Array<Vector<F, N>>,
-    y: &mut Array<F>,
+fn mixer_step_state_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    act: &[F],
+    bc: &[Vector<F, N>],
+    coef: &[F],
+    h: &[Vector<F, N>],
+    last_u: &[Vector<F, N>],
+    parents: &[u32],
+    h_out: &mut [Vector<F, N>],
+    u_out: &mut [Vector<F, N>],
+    y: &mut [F],
     act_width: usize,
     d_inner: usize,
     head_dim: usize,
@@ -546,10 +547,10 @@ fn mixer_step_state_kernel<F: Float + CubeElement, N: Size>(
             u_out[h_at + i] = u;
             acc += next * bc[c_at + i];
         }
-        let mut total = acc[0];
+        let mut total = acc.extract(0usize);
         #[unroll]
         for l in 1..N::value() {
-            total += acc[l];
+            total += acc.extract(l);
         }
         y[row] = (total + coef[3 * lanes + lane] * x) * act[act_at];
     }
@@ -567,16 +568,16 @@ fn mixer_step_state_kernel<F: Float + CubeElement, N: Size>(
 /// per row and one `plane_sum`), as in the plane RMS norm.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn mixer_step_state_plane_kernel<F: Float + CubeElement, N: Size>(
-    act: &Array<F>,
-    bc: &Array<Vector<F, N>>,
-    coef: &Array<F>,
-    h: &Array<Vector<F, N>>,
-    last_u: &Array<Vector<F, N>>,
-    parents: &Array<u32>,
-    h_out: &mut Array<Vector<F, N>>,
-    u_out: &mut Array<Vector<F, N>>,
-    y: &mut Array<F>,
+fn mixer_step_state_plane_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    act: &[F],
+    bc: &[Vector<F, N>],
+    coef: &[F],
+    h: &[Vector<F, N>],
+    last_u: &[Vector<F, N>],
+    parents: &[u32],
+    h_out: &mut [Vector<F, N>],
+    u_out: &mut [Vector<F, N>],
+    y: &mut [F],
     act_width: usize,
     d_inner: usize,
     head_dim: usize,
@@ -627,10 +628,10 @@ fn mixer_step_state_plane_kernel<F: Float + CubeElement, N: Size>(
             acc += next * bc[c_at + i];
         }
     }
-    let mut total = acc[0];
+    let mut total = acc.extract(0usize);
     #[unroll]
     for l in 1..N::value() {
-        total += acc[l];
+        total += acc.extract(l);
     }
     let mut row_total = total;
     if comptime!(seg_bits == 0) {
@@ -657,14 +658,14 @@ fn mixer_step_state_plane_kernel<F: Float + CubeElement, N: Size>(
 /// factors are a few rows.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn mixer_step_state_in_place_kernel<F: Float + CubeElement, N: Size>(
-    act: &Array<F>,
-    bc: &Array<Vector<F, N>>,
-    coef: &Array<F>,
-    prev_act: &Array<F>,
-    prev_bc: &Array<Vector<F, N>>,
-    h: &mut Array<Vector<F, N>>,
-    y: &mut Array<F>,
+fn mixer_step_state_in_place_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    act: &[F],
+    bc: &[Vector<F, N>],
+    coef: &[F],
+    prev_act: &[F],
+    prev_bc: &[Vector<F, N>],
+    h: &mut [Vector<F, N>],
+    y: &mut [F],
     act_width: usize,
     d_inner: usize,
     head_dim: usize,
@@ -700,10 +701,10 @@ fn mixer_step_state_in_place_kernel<F: Float + CubeElement, N: Size>(
             h[h_at + i] = next;
             acc += next * bc[c_at + i];
         }
-        let mut total = acc[0];
+        let mut total = acc.extract(0usize);
         #[unroll]
         for l in 1..N::value() {
-            total += acc[l];
+            total += acc.extract(l);
         }
         y[row] = (total + coef[3 * lanes + lane] * x) * act[act_at];
     }
@@ -713,14 +714,14 @@ fn mixer_step_state_in_place_kernel<F: Float + CubeElement, N: Size>(
 /// row, as [`mixer_step_state_plane_kernel`] is to the stored form.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn mixer_step_state_in_place_plane_kernel<F: Float + CubeElement, N: Size>(
-    act: &Array<F>,
-    bc: &Array<Vector<F, N>>,
-    coef: &Array<F>,
-    prev_act: &Array<F>,
-    prev_bc: &Array<Vector<F, N>>,
-    h: &mut Array<Vector<F, N>>,
-    y: &mut Array<F>,
+fn mixer_step_state_in_place_plane_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    act: &[F],
+    bc: &[Vector<F, N>],
+    coef: &[F],
+    prev_act: &[F],
+    prev_bc: &[Vector<F, N>],
+    h: &mut [Vector<F, N>],
+    y: &mut [F],
     act_width: usize,
     d_inner: usize,
     head_dim: usize,
@@ -765,10 +766,10 @@ fn mixer_step_state_in_place_plane_kernel<F: Float + CubeElement, N: Size>(
             acc += next * bc[c_at + i];
         }
     }
-    let mut total = acc[0];
+    let mut total = acc.extract(0usize);
     #[unroll]
     for l in 1..N::value() {
-        total += acc[l];
+        total += acc.extract(l);
     }
     let mut row_total = total;
     if comptime!(seg_bits == 0) {
@@ -795,16 +796,16 @@ fn mixer_step_state_in_place_plane_kernel<F: Float + CubeElement, N: Size>(
 /// stores no `last_u`.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn mixer_step_state_carry_kernel<F: Float + CubeElement, N: Size>(
-    act: &Array<F>,
-    bc: &Array<Vector<F, N>>,
-    coef: &Array<F>,
-    prev_act: &Array<F>,
-    prev_bc: &Array<Vector<F, N>>,
-    h: &Array<Vector<F, N>>,
-    parents: &Array<u32>,
-    h_out: &mut Array<Vector<F, N>>,
-    y: &mut Array<F>,
+fn mixer_step_state_carry_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    act: &[F],
+    bc: &[Vector<F, N>],
+    coef: &[F],
+    prev_act: &[F],
+    prev_bc: &[Vector<F, N>],
+    h: &[Vector<F, N>],
+    parents: &[u32],
+    h_out: &mut [Vector<F, N>],
+    y: &mut [F],
     act_width: usize,
     d_inner: usize,
     head_dim: usize,
@@ -850,10 +851,10 @@ fn mixer_step_state_carry_kernel<F: Float + CubeElement, N: Size>(
             h_out[h_at + i] = next;
             acc += next * bc[c_at + i];
         }
-        let mut total = acc[0];
+        let mut total = acc.extract(0usize);
         #[unroll]
         for l in 1..N::value() {
-            total += acc[l];
+            total += acc.extract(l);
         }
         y[row] = (total + coef[3 * lanes + lane] * x) * act[act_at];
     }
@@ -863,16 +864,16 @@ fn mixer_step_state_carry_kernel<F: Float + CubeElement, N: Size>(
 /// row, as [`mixer_step_state_plane_kernel`] is to the unit kernel.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn mixer_step_state_carry_plane_kernel<F: Float + CubeElement, N: Size>(
-    act: &Array<F>,
-    bc: &Array<Vector<F, N>>,
-    coef: &Array<F>,
-    prev_act: &Array<F>,
-    prev_bc: &Array<Vector<F, N>>,
-    h: &Array<Vector<F, N>>,
-    parents: &Array<u32>,
-    h_out: &mut Array<Vector<F, N>>,
-    y: &mut Array<F>,
+fn mixer_step_state_carry_plane_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    act: &[F],
+    bc: &[Vector<F, N>],
+    coef: &[F],
+    prev_act: &[F],
+    prev_bc: &[Vector<F, N>],
+    h: &[Vector<F, N>],
+    parents: &[u32],
+    h_out: &mut [Vector<F, N>],
+    y: &mut [F],
     act_width: usize,
     d_inner: usize,
     head_dim: usize,
@@ -927,10 +928,10 @@ fn mixer_step_state_carry_plane_kernel<F: Float + CubeElement, N: Size>(
             acc += next * bc[c_at + i];
         }
     }
-    let mut total = acc[0];
+    let mut total = acc.extract(0usize);
     #[unroll]
     for l in 1..N::value() {
-        total += acc[l];
+        total += acc.extract(l);
     }
     let mut row_total = total;
     if comptime!(seg_bits == 0) {
@@ -1323,7 +1324,7 @@ fn launch_act_coef<R: Runtime, E: FloatElem>(
     // The convolution and every activation. A vector must not straddle a row
     // of the projection or the `z | xBC` boundary, and the channel count is
     // what the history and the weight are indexed by.
-    let line = line_size_for::<R, E>(client, gcd(width, gcd(d_inner, channels)));
+    let line = line_size_for::<E>(client, gcd(width, gcd(d_inner, channels)));
     {
         let wide = layer.proj;
         let (conv_w, conv_b) = match layer.conv {
@@ -1342,7 +1343,7 @@ fn launch_act_coef<R: Runtime, E: FloatElem>(
         let act_lanes = batch * act_width / line;
         let (count, dim, span) = launch_1d_spans(client, act_lanes, line * (carry + 4));
         unsafe {
-            mixer_step_act_kernel::launch_unchecked::<E, R>(
+            mixer_step_act_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
@@ -1387,9 +1388,9 @@ fn launch_act_coef<R: Runtime, E: FloatElem>(
     // With a rotation a lane takes a pair `(i, i + half)`, so a head's
     // segment is half the state.
     let reach = if layer.rotational { state / 2 } else { state };
-    if let Some((count, dim, seg_bits)) = plane_segments_per_row::<R>(client, lanes, reach) {
+    if let Some((count, dim, seg_bits)) = plane_segments_per_row(client, lanes, reach) {
         unsafe {
-            mixer_step_coef_plane_kernel::launch_unchecked::<E, R>(
+            mixer_step_coef_plane_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
@@ -1433,7 +1434,7 @@ fn launch_act_coef<R: Runtime, E: FloatElem>(
     } else {
         let (count, dim, span) = launch_1d_spans(client, lanes, 8 * state);
         unsafe {
-            mixer_step_coef_kernel::launch_unchecked::<E, R>(
+            mixer_step_coef_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
@@ -1570,10 +1571,10 @@ pub fn mixer_step<R: Runtime, E: FloatElem>(
         None => layer.proj.arg(),
     };
 
-    let line = line_size_for::<R, E>(client, state);
-    if let Some((count, dim, seg_bits)) = plane_segments_per_row::<R>(client, rows, state / line) {
+    let line = line_size_for::<E>(client, state);
+    if let Some((count, dim, seg_bits)) = plane_segments_per_row(client, rows, state / line) {
         unsafe {
-            mixer_step_state_plane_kernel::launch_unchecked::<E, R>(
+            mixer_step_state_plane_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
@@ -1607,7 +1608,7 @@ pub fn mixer_step<R: Runtime, E: FloatElem>(
     }
     let (count, dim, span) = launch_1d_spans(client, rows, 4 * state);
     unsafe {
-        mixer_step_state_kernel::launch_unchecked::<E, R>(
+        mixer_step_state_kernel::launch_unchecked::<E>(
             client,
             count,
             dim,
@@ -1713,10 +1714,10 @@ pub fn mixer_step_in_place<R: Runtime, E: FloatElem>(
         &buffers.coef,
     );
 
-    let line = line_size_for::<R, E>(client, state);
-    if let Some((count, dim, seg_bits)) = plane_segments_per_row::<R>(client, rows, state / line) {
+    let line = line_size_for::<E>(client, state);
+    if let Some((count, dim, seg_bits)) = plane_segments_per_row(client, rows, state / line) {
         unsafe {
-            mixer_step_state_in_place_plane_kernel::launch_unchecked::<E, R>(
+            mixer_step_state_in_place_plane_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
@@ -1740,7 +1741,7 @@ pub fn mixer_step_in_place<R: Runtime, E: FloatElem>(
     } else {
         let (count, dim, span) = launch_1d_spans(client, rows, 4 * state);
         unsafe {
-            mixer_step_state_in_place_kernel::launch_unchecked::<E, R>(
+            mixer_step_state_in_place_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
@@ -1907,10 +1908,10 @@ pub fn mixer_step_carry<R: Runtime, E: FloatElem>(
         Some(parents) => parents.arg(),
         None => layer.proj.arg(),
     };
-    let line = line_size_for::<R, E>(client, state);
-    if let Some((count, dim, seg_bits)) = plane_segments_per_row::<R>(client, rows, state / line) {
+    let line = line_size_for::<E>(client, state);
+    if let Some((count, dim, seg_bits)) = plane_segments_per_row(client, rows, state / line) {
         unsafe {
-            mixer_step_state_carry_plane_kernel::launch_unchecked::<E, R>(
+            mixer_step_state_carry_plane_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,
@@ -1937,7 +1938,7 @@ pub fn mixer_step_carry<R: Runtime, E: FloatElem>(
     } else {
         let (count, dim, span) = launch_1d_spans(client, rows, 4 * state);
         unsafe {
-            mixer_step_state_carry_kernel::launch_unchecked::<E, R>(
+            mixer_step_state_carry_kernel::launch_unchecked::<E>(
                 client,
                 count,
                 dim,

@@ -36,7 +36,7 @@
 //!
 //! [`UnidirectionalMambaStackConfig::matched`]: UnidirectionalMambaStackConfig::matched
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 use serde::{Deserialize, Serialize};
 
 use crate::autograd::{Var, cat};

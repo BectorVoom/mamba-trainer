@@ -571,15 +571,10 @@ fn main() {
     let timing = timing_name(&device);
     let backend = device.name().to_string();
     let os = std::env::consts::OS.to_string();
-    // The runtime's own identity string when it exposes one: CubeCL 0.10's
-    // `ComputeClient::properties` carries features, memory, hardware and the
-    // timing method but no adapter/driver name; `client.info()` is `()` on
-    // the CPU runtime and the graphics backend enum on wgpu.
-    let info = format!("{:?}", device.client().info());
-    let adapter = if info == "()" {
-        serde_json::Value::from("unavailable")
+    let adapter = if backend == "cpu" {
+        String::from("unavailable")
     } else {
-        serde_json::Value::from(info)
+        format!("{:?}", device.inner())
     };
     println!("backend: {backend} timing: {timing} caps: {caps:?}");
     let (base_comps, from_fixture) = fixture_comps();
@@ -664,7 +659,7 @@ fn main() {
             "backend": backend,
             "device": backend,
             "adapter": adapter,
-            "adapter_note": "CubeCL 0.10 exposes no adapter/driver string via ComputeClient properties (features, memory, hardware, timing method only); client.info() is () on the CPU runtime, so the adapter is unavailable there",
+            "adapter_note": "CubeCL reports the runtime device selector here. The adapter and driver names are unavailable through Client.",
             "os": os,
             "timing_method": timing,
             "timing_note": "runtime profiling capability probed from what client.profile returns (device timestamps vs system time); every stage's sync_wall_ms is a synchronised host wall clock (timer SynchronizedHostWallClock), and profile_ms is unavailable in host mode (see header)",

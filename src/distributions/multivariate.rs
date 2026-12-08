@@ -26,6 +26,7 @@
 // See the note in `univariate.rs` on the modules `#[cube]` synthesises.
 #![allow(missing_docs, unused_assignments)]
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::autograd::Var;
@@ -41,17 +42,17 @@ use super::{Distribution, Support};
 
 /// `L z = δ` by forward substitution, writing `z` into `scratch`.
 #[cube]
-fn solve_lower<E: Float + CubeElement>(
-    tril: &Array<E>,
-    scratch: &mut Array<E>,
+fn solve_lower<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    tril: &[E],
+    scratch: &mut [E],
     mat: usize,
     vec: usize,
     dim: u32,
 ) {
-    let mut i: u32 = 0;
+    let mut i = 0u32;
     while i < dim {
         let mut acc = f32::cast_from(scratch[vec + i as usize]);
-        let mut j: u32 = 0;
+        let mut j = 0u32;
         while j < i {
             acc -= f32::cast_from(tril[mat + (i * dim + j) as usize])
                 * f32::cast_from(scratch[vec + j as usize]);
@@ -65,14 +66,14 @@ fn solve_lower<E: Float + CubeElement>(
 
 /// `Lᵀ w = z` by back substitution, in place over `scratch`.
 #[cube]
-fn solve_upper<E: Float + CubeElement>(
-    tril: &Array<E>,
-    scratch: &mut Array<E>,
+fn solve_upper<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    tril: &[E],
+    scratch: &mut [E],
     mat: usize,
     vec: usize,
     dim: u32,
 ) {
-    let mut back: u32 = 0;
+    let mut back = 0u32;
     while back < dim {
         let i = dim - 1u32 - back;
         let mut acc = f32::cast_from(scratch[vec + i as usize]);
@@ -90,12 +91,12 @@ fn solve_upper<E: Float + CubeElement>(
 
 /// `−½‖L⁻¹(x − μ)‖² − Σ ln Lᵢᵢ − (d/2) ln 2π`.
 #[cube(launch_unchecked)]
-fn mvn_log_prob_kernel<E: Float + CubeElement>(
-    loc: &Array<E>,
-    tril: &Array<E>,
-    value: &Array<E>,
-    scratch: &mut Array<E>,
-    out: &mut Array<E>,
+fn mvn_log_prob_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    loc: &[E],
+    tril: &[E],
+    value: &[E],
+    scratch: &mut [E],
+    out: &mut [E],
     rows: u32,
     dim: u32,
     param_rows: u32,
@@ -107,7 +108,7 @@ fn mvn_log_prob_kernel<E: Float + CubeElement>(
         let pvec = prow * dim as usize;
         let mat = prow * (dim * dim) as usize;
 
-        let mut i: u32 = 0;
+        let mut i = 0u32;
         while i < dim {
             scratch[vec + i as usize] = E::cast_from(
                 f32::cast_from(value[vec + i as usize]) - f32::cast_from(loc[pvec + i as usize]),
@@ -116,9 +117,9 @@ fn mvn_log_prob_kernel<E: Float + CubeElement>(
         }
         solve_lower::<E>(tril, scratch, mat, vec, dim);
 
-        let mut quad: f32 = 0.0;
-        let mut logdet: f32 = 0.0;
-        let mut k: u32 = 0;
+        let mut quad = 0.0f32;
+        let mut logdet = 0.0f32;
+        let mut k = 0u32;
         while k < dim {
             let z = f32::cast_from(scratch[vec + k as usize]);
             quad += z * z;
@@ -137,16 +138,16 @@ fn mvn_log_prob_kernel<E: Float + CubeElement>(
 /// `tril(w zᵀ) − diag(1/Lᵢᵢ)`. Both solves are in place over the same scratch row:
 /// the back substitution reads `zᵢ` exactly once, immediately before overwriting it.
 #[cube(launch_unchecked)]
-fn mvn_grad_kernel<E: Float + CubeElement>(
-    loc: &Array<E>,
-    tril: &Array<E>,
-    value: &Array<E>,
-    upstream: &Array<E>,
-    scratch: &mut Array<E>,
-    zbuf: &mut Array<E>,
-    grad_value: &mut Array<E>,
-    grad_loc: &mut Array<E>,
-    grad_tril: &mut Array<E>,
+fn mvn_grad_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    loc: &[E],
+    tril: &[E],
+    value: &[E],
+    upstream: &[E],
+    scratch: &mut [E],
+    zbuf: &mut [E],
+    grad_value: &mut [E],
+    grad_loc: &mut [E],
+    grad_tril: &mut [E],
     rows: u32,
     dim: u32,
     param_rows: u32,
@@ -162,7 +163,7 @@ fn mvn_grad_kernel<E: Float + CubeElement>(
         let mat = prow * (dim * dim) as usize;
         let g = f32::cast_from(upstream[row]);
 
-        let mut i: u32 = 0;
+        let mut i = 0u32;
         while i < dim {
             scratch[vec + i as usize] = E::cast_from(
                 f32::cast_from(value[vec + i as usize]) - f32::cast_from(loc[pvec + i as usize]),
@@ -170,14 +171,14 @@ fn mvn_grad_kernel<E: Float + CubeElement>(
             i += 1u32;
         }
         solve_lower::<E>(tril, scratch, mat, vec, dim);
-        let mut c: u32 = 0;
+        let mut c = 0u32;
         while c < dim {
             zbuf[vec + c as usize] = scratch[vec + c as usize];
             c += 1u32;
         }
         solve_upper::<E>(tril, scratch, mat, vec, dim);
 
-        let mut k: u32 = 0;
+        let mut k = 0u32;
         while k < dim {
             let w = f32::cast_from(scratch[vec + k as usize]);
             if comptime!(want_value) {
@@ -189,12 +190,12 @@ fn mvn_grad_kernel<E: Float + CubeElement>(
             k += 1u32;
         }
         if comptime!(want_tril) {
-            let mut r: u32 = 0;
+            let mut r = 0u32;
             while r < dim {
                 let w = f32::cast_from(scratch[vec + r as usize]);
-                let mut col: u32 = 0;
+                let mut col = 0u32;
                 while col < dim {
-                    let mut v: f32 = 0.0;
+                    let mut v = 0.0f32;
                     if col <= r {
                         v = w * f32::cast_from(zbuf[vec + col as usize]);
                         if col == r {
@@ -219,18 +220,18 @@ fn mvn_grad_kernel<E: Float + CubeElement>(
 /// docs of [`MultivariateNormal::from_covariance`], that the result is then
 /// meaningless. Detecting it would cost a read back on every construction.
 #[cube(launch_unchecked)]
-fn cholesky_kernel<E: Float + CubeElement>(
-    cov: &Array<E>,
-    out: &mut Array<E>,
+fn cholesky_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    cov: &[E],
+    out: &mut [E],
     rows: u32,
     dim: u32,
 ) {
     if ABSOLUTE_POS < rows as usize {
         let mat = ABSOLUTE_POS * (dim * dim) as usize;
-        let mut j: u32 = 0;
+        let mut j = 0u32;
         while j < dim {
             let mut diag = f32::cast_from(cov[mat + (j * dim + j) as usize]);
-            let mut k: u32 = 0;
+            let mut k = 0u32;
             while k < j {
                 let v = f32::cast_from(out[mat + (j * dim + k) as usize]);
                 diag -= v * v;
@@ -249,7 +250,7 @@ fn cholesky_kernel<E: Float + CubeElement>(
             let mut i = j + 1u32;
             while i < dim {
                 let mut acc = f32::cast_from(cov[mat + (i * dim + j) as usize]);
-                let mut m: u32 = 0;
+                let mut m = 0u32;
                 while m < j {
                     acc -= f32::cast_from(out[mat + (i * dim + m) as usize])
                         * f32::cast_from(out[mat + (j * dim + m) as usize]);
@@ -271,13 +272,13 @@ fn cholesky_kernel<E: Float + CubeElement>(
 
 /// `KL(N(μ₁, L₁L₁ᵀ) ‖ N(μ₂, L₂L₂ᵀ))`, one batch element per unit.
 #[cube(launch_unchecked)]
-fn mvn_kl_kernel<E: Float + CubeElement>(
-    loc_p: &Array<E>,
-    tril_p: &Array<E>,
-    loc_q: &Array<E>,
-    tril_q: &Array<E>,
-    scratch: &mut Array<E>,
-    out: &mut Array<E>,
+fn mvn_kl_kernel<E: Float + CubeElement + LaunchArg<RuntimeArg = E>>(
+    loc_p: &[E],
+    tril_p: &[E],
+    loc_q: &[E],
+    tril_q: &[E],
+    scratch: &mut [E],
+    out: &mut [E],
     rows: u32,
     dim: u32,
 ) {
@@ -287,7 +288,7 @@ fn mvn_kl_kernel<E: Float + CubeElement>(
         let mat = row * (dim * dim) as usize;
 
         // `‖L₂⁻¹(μ₁ − μ₂)‖²`.
-        let mut i: u32 = 0;
+        let mut i = 0u32;
         while i < dim {
             scratch[vec + i as usize] = E::cast_from(
                 f32::cast_from(loc_p[vec + i as usize]) - f32::cast_from(loc_q[vec + i as usize]),
@@ -295,8 +296,8 @@ fn mvn_kl_kernel<E: Float + CubeElement>(
             i += 1u32;
         }
         solve_lower::<E>(tril_q, scratch, mat, vec, dim);
-        let mut quad: f32 = 0.0;
-        let mut k: u32 = 0;
+        let mut quad = 0.0f32;
+        let mut k = 0u32;
         while k < dim {
             let v = f32::cast_from(scratch[vec + k as usize]);
             quad += v * v;
@@ -304,16 +305,16 @@ fn mvn_kl_kernel<E: Float + CubeElement>(
         }
 
         // `‖L₂⁻¹L₁‖²_F`, one column of `L₁` at a time so the scratch row is reused.
-        let mut trace: f32 = 0.0;
-        let mut col: u32 = 0;
+        let mut trace = 0.0f32;
+        let mut col = 0u32;
         while col < dim {
-            let mut r: u32 = 0;
+            let mut r = 0u32;
             while r < dim {
                 scratch[vec + r as usize] = tril_p[mat + (r * dim + col) as usize];
                 r += 1u32;
             }
             solve_lower::<E>(tril_q, scratch, mat, vec, dim);
-            let mut s: u32 = 0;
+            let mut s = 0u32;
             while s < dim {
                 let v = f32::cast_from(scratch[vec + s as usize]);
                 trace += v * v;
@@ -322,8 +323,8 @@ fn mvn_kl_kernel<E: Float + CubeElement>(
             col += 1u32;
         }
 
-        let mut logdet: f32 = 0.0;
-        let mut d: u32 = 0;
+        let mut logdet = 0.0f32;
+        let mut d = 0u32;
         while d < dim {
             logdet += f32::ln(f32::abs(f32::cast_from(
                 tril_q[mat + (d * dim + d) as usize],
@@ -412,7 +413,7 @@ impl<R: Runtime, E: FloatElem> MultivariateNormal<R, E> {
         if rows > 0 {
             let (count, dim_launch) = launch_1d(covariance.client(), rows, dim * dim * dim / 3 + 1);
             unsafe {
-                cholesky_kernel::launch_unchecked::<E, R>(
+                cholesky_kernel::launch_unchecked::<E>(
                     covariance.client(),
                     count,
                     dim_launch,
@@ -573,7 +574,7 @@ impl<R: Runtime, E: FloatElem> Distribution<R, E> for MultivariateNormal<R, E> {
         if rows > 0 {
             let (count, dim) = launch_1d(device.client(), rows, self.dim * self.dim);
             unsafe {
-                mvn_log_prob_kernel::launch_unchecked::<E, R>(
+                mvn_log_prob_kernel::launch_unchecked::<E>(
                     device.client(),
                     count,
                     dim,
@@ -616,7 +617,7 @@ impl<R: Runtime, E: FloatElem> Distribution<R, E> for MultivariateNormal<R, E> {
                     if rows > 0 {
                         let (count, dim) = launch_1d(device.client(), rows, owned.dim * owned.dim);
                         unsafe {
-                            mvn_grad_kernel::launch_unchecked::<E, R>(
+                            mvn_grad_kernel::launch_unchecked::<E>(
                                 device.client(),
                                 count,
                                 dim,
@@ -706,7 +707,7 @@ pub fn kl_multivariate_normal<R: Runtime, E: FloatElem>(
     let scratch = Tensor::<R, E>::empty(p.loc.shape().clone(), device);
     let (count, dim) = launch_1d(device.client(), rows, p.dim * p.dim * p.dim);
     unsafe {
-        mvn_kl_kernel::launch_unchecked::<E, R>(
+        mvn_kl_kernel::launch_unchecked::<E>(
             device.client(),
             count,
             dim,

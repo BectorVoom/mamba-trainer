@@ -121,10 +121,10 @@ pub fn exp_neg_square(x: f32) -> f32 {
 #[cube]
 pub fn erf_f32(x: f32) -> f32 {
     let a = f32::abs(x);
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if a < 1.0f32 {
         let t = x * x;
-        let mut p: f32 = 1.058968905e-06;
+        let mut p = 1.058968905e-06f32;
         p = p * t - 1.390945818e-05f32;
         p = p * t + 1.195658042e-04f32;
         p = p * t - 8.542639553e-04f32;
@@ -151,7 +151,7 @@ pub fn erf_f32(x: f32) -> f32 {
 /// in its tail is exactly where a policy's log-likelihood needs this.
 #[cube]
 pub fn erfc_f32(x: f32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if x < 0.0f32 {
         out = 2.0f32 - erfc_f32_nonneg(-x);
     } else {
@@ -163,7 +163,7 @@ pub fn erfc_f32(x: f32) -> f32 {
 /// [`erfc_f32()`] restricted to `x ≥ 0`, split at one.
 #[cube]
 pub fn erfc_f32_nonneg(x: f32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if x < 1.0f32 {
         out = 1.0f32 - erf_f32(x);
     } else {
@@ -183,7 +183,7 @@ pub fn erfc_f32_nonneg(x: f32) -> f32 {
 #[cube]
 pub fn erfc_positive(x: f32) -> f32 {
     let s = 1.0f32 / x;
-    let mut p: f32 = 0.0;
+    let mut p = 0.0f32;
     if x <= 2.5f32 {
         p = -1.057080925e-02f32;
         p = p * s + 3.865620494e-02f32;
@@ -220,7 +220,7 @@ pub fn erfc_positive(x: f32) -> f32 {
 #[cube]
 pub fn erfinv_core(w: f32) -> f32 {
     let mut z = w;
-    let mut p: f32 = 0.0;
+    let mut p = 0.0f32;
     if z < 5.0f32 {
         z -= 2.5f32;
         p = 2.81022636e-08f32;
@@ -272,7 +272,7 @@ pub fn erfinv_f32(y: f32) -> f32 {
 /// backend has and no two spell the same way.
 #[cube]
 pub fn log1p_f32(x: f32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if f32::abs(x) < 0.25f32 {
         let s = x / (2.0f32 + x);
         let s2 = s * s;
@@ -312,7 +312,7 @@ pub fn expm1_f32(x: f32) -> f32 {
 /// that makes `log(1 − p)` usable when a Bernoulli's `p` is given as a logit.
 #[cube]
 pub fn log1mexp_f32(x: f32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if x > -LN_2 {
         out = f32::ln(-expm1_f32(x));
     } else {
@@ -347,7 +347,7 @@ pub fn log_sigmoid_f32(x: f32) -> f32 {
 /// branchless spellings all disagree with each other at zero.
 #[cube]
 pub fn sign_f32(x: f32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if x > 0.0f32 {
         out = 1.0f32;
     } else if x < 0.0f32 {
@@ -362,7 +362,7 @@ pub fn sign_f32(x: f32) -> f32 {
 /// probability is finite instead of `NaN`.
 #[cube]
 pub fn xlogy_f32(x: f32, y: f32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if x != 0.0f32 {
         out = x * f32::ln(y);
     }
@@ -373,7 +373,7 @@ pub fn xlogy_f32(x: f32, y: f32) -> f32 {
 /// [`log1p_f32()`].
 #[cube]
 pub fn xlog1py_f32(x: f32, y: f32) -> f32 {
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if x != 0.0f32 {
         out = x * log1p_f32(y);
     }
@@ -393,14 +393,14 @@ pub fn xlog1py_f32(x: f32, y: f32) -> f32 {
 #[cube]
 pub fn lgamma_f32(x: f32) -> f32 {
     let mut z = x;
-    let mut reflected: f32 = 0.0;
+    let mut reflected = 0.0f32;
     if x < 0.5f32 {
         z = 1.0f32 - x;
         reflected = 1.0f32;
     }
     let w = z - 1.0f32;
     let t = w + 7.5f32;
-    let mut a: f32 = 0.99999999999980993;
+    let mut a = 0.99999999999980993f32;
     a += 676.5203681218851f32 / (w + 1.0f32);
     a += -1259.1392167224028f32 / (w + 2.0f32);
     a += 771.32342877765313f32 / (w + 3.0f32);
@@ -429,12 +429,12 @@ pub fn lgamma_f32(x: f32) -> f32 {
 #[cube]
 pub fn digamma_f32(x: f32) -> f32 {
     let mut z = x;
-    let mut reflected: f32 = 0.0;
+    let mut reflected = 0.0f32;
     if x < 0.0f32 {
         z = 1.0f32 - x;
         reflected = 1.0f32;
     }
-    let mut acc: f32 = 0.0;
+    let mut acc = 0.0f32;
     let mut y = z;
     while y < 8.0f32 {
         acc -= 1.0f32 / y;
@@ -468,12 +468,12 @@ pub fn digamma_f32(x: f32) -> f32 {
 #[cube]
 pub fn trigamma_f32(x: f32) -> f32 {
     let mut z = x;
-    let mut reflected: f32 = 0.0;
+    let mut reflected = 0.0f32;
     if x < 0.0f32 {
         z = 1.0f32 - x;
         reflected = 1.0f32;
     }
-    let mut acc: f32 = 0.0;
+    let mut acc = 0.0f32;
     let mut y = z;
     while y < 8.0f32 {
         acc += 1.0f32 / (y * y);
@@ -518,11 +518,11 @@ pub fn log_binom_f32(n: f32, k: f32) -> f32 {
 #[cube]
 pub fn log_i0_f32(x: f32) -> f32 {
     let a = f32::abs(x);
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if a < 3.75f32 {
         let r = a / 3.75f32;
         let t = r * r;
-        let mut p: f32 = 0.0045813;
+        let mut p = 0.0045813f32;
         p = p * t + 0.0360768f32;
         p = p * t + 0.2659732f32;
         p = p * t + 1.2067492f32;
@@ -532,7 +532,7 @@ pub fn log_i0_f32(x: f32) -> f32 {
         out = f32::ln(p);
     } else {
         let t = 3.75f32 / a;
-        let mut p: f32 = 0.00392377;
+        let mut p = 0.00392377f32;
         p = p * t - 0.01647633f32;
         p = p * t + 0.02635537f32;
         p = p * t - 0.02057706f32;
@@ -550,11 +550,11 @@ pub fn log_i0_f32(x: f32) -> f32 {
 #[cube]
 pub fn log_i1_f32(x: f32) -> f32 {
     let a = f32::abs(x);
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if a < 3.75f32 {
         let r = a / 3.75f32;
         let t = r * r;
-        let mut p: f32 = 0.00032411;
+        let mut p = 0.00032411f32;
         p = p * t + 0.00301532f32;
         p = p * t + 0.02658733f32;
         p = p * t + 0.15084934f32;
@@ -566,7 +566,7 @@ pub fn log_i1_f32(x: f32) -> f32 {
         out = la + lp;
     } else {
         let t = 3.75f32 / a;
-        let mut p: f32 = 0.0;
+        let mut p = 0.0f32;
         p = -0.00420059f32;
         p = p * t + 0.01787654f32;
         p = p * t - 0.02895312f32;
@@ -597,10 +597,10 @@ pub fn log_i1_f32(x: f32) -> f32 {
 #[cube]
 pub fn bessel_ratio_f32(x: f32) -> f32 {
     let a = f32::abs(x);
-    let mut out: f32 = 0.0;
+    let mut out = 0.0f32;
     if a >= 8.0f32 {
         let t = 1.0f32 / a;
-        let mut p: f32 = 0.0;
+        let mut p = 0.0f32;
         p = -8.631679535e+00f32;
         p = p * t + 1.464498997e+00f32;
         p = p * t - 3.843364120e-01f32;

@@ -59,6 +59,7 @@
 //! a fusion that is only approximately the same rollout would be a fusion that
 //! silently changes what is being learned.
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::autograd::Var;
@@ -82,20 +83,20 @@ use super::game::{GameLogic, GameSpec, GameWorld};
 /// construction, so there is nothing for a vector lane to agree on.
 #[allow(clippy::too_many_arguments)] // Six buffers of one window, three of one world.
 #[cube(launch_unchecked)]
-fn fused_step_kernel<F: Float + CubeElement, G: GameLogic<F>>(
-    logits: &Array<F>,
-    values: &Array<F>,
-    ints: &mut Array<u32>,
-    floats: &mut Array<F>,
-    obs: &mut Array<F>,
-    buf_obs: &mut Array<F>,
-    buf_actions: &mut Array<u32>,
-    buf_log_probs: &mut Array<F>,
-    buf_values: &mut Array<F>,
-    buf_rewards: &mut Array<F>,
-    buf_dones: &mut Array<F>,
-    buf_mask: &mut Array<F>,
-    last_done: &mut Array<F>,
+fn fused_step_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, G: GameLogic<F>>(
+    logits: &[F],
+    values: &[F],
+    ints: &mut [u32],
+    floats: &mut [F],
+    obs: &mut [F],
+    buf_obs: &mut [F],
+    buf_actions: &mut [u32],
+    buf_log_probs: &mut [F],
+    buf_values: &mut [F],
+    buf_rewards: &mut [F],
+    buf_dones: &mut [F],
+    buf_mask: &mut [F],
+    last_done: &mut [F],
     envs: usize,
     steps: usize,
     t: usize,
@@ -118,7 +119,7 @@ fn fused_step_kernel<F: Float + CubeElement, G: GameLogic<F>>(
             // by the draw in the same unit. `GameWorld::action_mask` computes the
             // same flags from the same state on the unfused path.
             for action in 0..spec.action_dim {
-                let legal = G::legal(env as u32, action as u32, ints, floats, spec);
+                let legal = G::legal(env as u32, action as u32, &*ints, &*floats, spec);
                 buf_mask[legal_base + action] = select(legal, F::new(1.0_f32), F::new(0.0_f32));
             }
         }
@@ -126,7 +127,7 @@ fn fused_step_kernel<F: Float + CubeElement, G: GameLogic<F>>(
         // leaving exactly `draw_action`.
         let drawn = draw_action_with_mask::<F>(
             logits,
-            buf_mask,
+            &*buf_mask,
             legal_base,
             env,
             spec.action_dim,
@@ -144,7 +145,7 @@ fn fused_step_kernel<F: Float + CubeElement, G: GameLogic<F>>(
         // Taken before the draw is handed to the recorder, which consumes it.
         let action = drawn.action;
 
-        record_observation::<F>(buf_obs, obs, env, t, steps, spec.obs_dim);
+        record_observation::<F>(buf_obs, &*obs, env, t, steps, spec.obs_dim);
         record_action::<F>(
             buf_actions,
             buf_log_probs,
@@ -263,7 +264,7 @@ impl<R: Runtime, E: FloatElem> Collector<'_, R, E> {
     /// ```no_run
     /// # use mamba3::prelude::*;
     /// # use mamba3::rl::FusedStep;
-    /// # fn go<R: cubecl::prelude::Runtime>(
+    /// # fn go<R: cubecl_runtime::runtime::Runtime>(
     /// #     collector: &mut Collector<'_, R, f32>,
     /// #     observation: &mamba3::tensor::Tensor<R, f32>,
     /// #     config: &PpoConfig,
@@ -370,7 +371,7 @@ impl<R: Runtime, E: FloatElem> Collector<'_, R, E> {
     /// ```no_run
     /// # use mamba3::prelude::*;
     /// # use mamba3::rl::{GameLogic, GameSpec, GameWorld, Mamba3Policy, PpoConfig};
-    /// # fn go<R: cubecl::prelude::Runtime, G: GameLogic<f32>>(
+    /// # fn go<R: cubecl_runtime::runtime::Runtime, G: GameLogic<f32>>(
     /// #     collector: &mut Collector<'_, R, f32>,
     /// #     world: &mut GameWorld<R, f32, G>,
     /// #     config: &PpoConfig,
@@ -442,7 +443,7 @@ impl<R: Runtime, E: FloatElem> Collector<'_, R, E> {
                     spec.action_dim * 3 + spec.obs_dim * 2,
                 );
                 unsafe {
-                    fused_step_kernel::launch_unchecked::<E, G, R>(
+                    fused_step_kernel::launch_unchecked::<E, G>(
                         logits.client(),
                         count,
                         dim,

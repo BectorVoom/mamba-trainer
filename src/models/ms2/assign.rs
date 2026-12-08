@@ -46,7 +46,7 @@
 //! peak is kept and at least one label of the peak is not, computed from the
 //! label matching itself in `ms2_ion_label_mask`).
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::{Var, cat};
 use crate::backend::{Device, FloatElem};

@@ -41,7 +41,7 @@ pub struct Recall;
 
 #[cube]
 fn write_observation<F: Float + CubeElement>(
-    obs: &mut Array<F>,
+    obs: &mut [F],
     env: u32,
     cue: u32,
     clock: u32,
@@ -63,9 +63,9 @@ fn write_observation<F: Float + CubeElement>(
 impl<F: Float + CubeElement> GameLogic<F> for Recall {
     fn reset(
         env: u32,
-        ints: &mut Array<u32>,
-        _floats: &mut Array<F>,
-        obs: &mut Array<F>,
+        ints: &mut [u32],
+        _floats: &mut [F],
+        obs: &mut [F],
         seed_lo: u32,
         seed_hi: u32,
         #[comptime] spec: GameSpec,
@@ -80,9 +80,9 @@ impl<F: Float + CubeElement> GameLogic<F> for Recall {
     fn transition(
         env: u32,
         action: u32,
-        ints: &mut Array<u32>,
-        _floats: &mut Array<F>,
-        obs: &mut Array<F>,
+        ints: &mut [u32],
+        _floats: &mut [F],
+        obs: &mut [F],
         seed_lo: u32,
         seed_hi: u32,
         #[comptime] spec: GameSpec,
@@ -114,8 +114,8 @@ impl<F: Float + CubeElement> GameLogic<F> for Recall {
     fn legal(
         env: u32,
         action: u32,
-        ints: &Array<u32>,
-        _floats: &Array<F>,
+        ints: &[u32],
+        _floats: &[F],
         #[comptime] spec: GameSpec,
     ) -> bool {
         let cue = ints[env as usize * spec.int_words];

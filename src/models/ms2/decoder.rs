@@ -14,7 +14,7 @@
 //! the all-masked rule of architecture §3.8 (mask "index 0 only", target id
 //! 0, gathered value multiplied by the field's use indicator).
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::{Var, cat};
 use crate::backend::{Device, FloatElem};

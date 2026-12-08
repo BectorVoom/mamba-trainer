@@ -24,9 +24,9 @@
 //! culprit, so a failure on some future backend reads as "this device's `exp`
 //! differs by one ulp" rather than as an unexplained mismatch several layers up.
 //!
-//! On the CPU runtime — the reference backend, and the one this suite runs on by
-//! default — all of them agree, so bit-exactness holds end to end, and the probe
-//! asserts that it still does.
+//! The CPU runtime matches the host libm. CubeCL 0.11 can contract a multiply and
+//! an add or subtract, changing the number of roundings. The probe checks for
+//! contraction as well as libm differences before the exact comparisons.
 //!
 //! Where the probe finds a difference (Metal's libm, measured up to 5 ulp for
 //! `exp`/`ln`/`powf`), the two bit-exact twin tests skip with the probe's summary,
@@ -40,6 +40,7 @@
 
 use cubecl::prelude::*;
 use mamba3::backends::Auto;
+use mamba3::backends::Runtime;
 use mamba3::distributions::rng;
 use mamba3::distributions::special::{self, host};
 
@@ -57,7 +58,7 @@ include!("golden/special.rs");
 /// through the crate's checked reads; without this a kernel the device failed to
 /// compile would show up here as a disagreement with the host rather than as the
 /// compilation error it is.
-fn read_checked(client: &ComputeClient<R>, handle: cubecl::server::Handle) -> Vec<u8> {
+fn read_checked(client: &Client, handle: cubecl::server::Handle) -> Vec<u8> {
     if let Err(err) = client.flush() {
         panic!("a kernel launched by this test did not run: {err}");
     }
@@ -79,7 +80,7 @@ fn wide() -> bool {
 
 /// Both spellings of the generator's high-word multiply, side by side.
 #[cube(launch_unchecked)]
-fn mulhi_kernel(x: &Array<u32>, out: &mut Array<u32>, n: u32) {
+fn mulhi_kernel(x: &[u32], out: &mut [u32], n: u32) {
     if ABSOLUTE_POS < n as usize {
         let a = x[ABSOLUTE_POS];
         let b = x[(n as usize - 1) - ABSOLUTE_POS];
@@ -114,12 +115,12 @@ fn the_two_wide_multiplies_agree() {
     let dim = CubeDim::new_1d(64);
     let count = cubecl::calculate_cube_count_elemwise(&client, n, dim);
     unsafe {
-        mulhi_kernel::launch_unchecked::<R>(
+        mulhi_kernel::launch_unchecked(
             &client,
             count,
             dim,
-            ArrayArg::from_raw_parts(x, n),
-            ArrayArg::from_raw_parts(out.clone(), n * 2),
+            BufferArg::from_raw_parts(x, n),
+            BufferArg::from_raw_parts(out.clone(), n * 2),
             n as u32,
         );
     }
@@ -156,7 +157,7 @@ fn philox_matches_known_answer_vectors() {
 /// The device generator, its host twin, and the lane/block indexing on top of both.
 #[cube(launch_unchecked)]
 fn rng_kernel(
-    out: &mut Array<u32>,
+    out: &mut [u32],
     n: u32,
     stream: u32,
     key_lo: u32,
@@ -185,11 +186,11 @@ fn rng_device_matches_host_bit_for_bit() {
     let dim = CubeDim::new_1d(64);
     let count = cubecl::calculate_cube_count_elemwise(&client, n, dim);
     unsafe {
-        rng_kernel::launch_unchecked::<R>(
+        rng_kernel::launch_unchecked(
             &client,
             count,
             dim,
-            ArrayArg::from_raw_parts(out.clone(), n * 6),
+            BufferArg::from_raw_parts(out.clone(), n * 6),
             n as u32,
             stream,
             seed as u32,
@@ -241,10 +242,10 @@ fn uniform_draws_stay_strictly_inside_the_unit_interval() {
 /// branch left in the device code — the dispatch costs nothing and the kernel under
 /// test is the same shape a real kernel would call.
 #[cube(launch_unchecked)]
-fn special1_kernel(x: &Array<f32>, out: &mut Array<f32>, n: u32, #[comptime] which: u32) {
+fn special1_kernel(x: &[f32], out: &mut [f32], n: u32, #[comptime] which: u32) {
     if ABSOLUTE_POS < n as usize {
         let v = x[ABSOLUTE_POS];
-        let mut r: f32 = 0.0;
+        let mut r = 0.0f32;
         if comptime!(which == 0) {
             r = special::erf_f32(v);
         } else if comptime!(which == 1) {
@@ -286,17 +287,11 @@ fn special1_kernel(x: &Array<f32>, out: &mut Array<f32>, n: u32, #[comptime] whi
 
 /// Every two-argument special function, likewise.
 #[cube(launch_unchecked)]
-fn special2_kernel(
-    a: &Array<f32>,
-    b: &Array<f32>,
-    out: &mut Array<f32>,
-    n: u32,
-    #[comptime] which: u32,
-) {
+fn special2_kernel(a: &[f32], b: &[f32], out: &mut [f32], n: u32, #[comptime] which: u32) {
     if ABSOLUTE_POS < n as usize {
         let x = a[ABSOLUTE_POS];
         let y = b[ABSOLUTE_POS];
-        let mut r: f32 = 0.0;
+        let mut r = 0.0f32;
         if comptime!(which == 0) {
             r = special::lbeta_f32(x, y);
         } else if comptime!(which == 1) {
@@ -399,12 +394,12 @@ fn eval1_on_device(which: u32, xs: &[f32]) -> Vec<f32> {
     let dim = CubeDim::new_1d(64);
     let count = cubecl::calculate_cube_count_elemwise(&client, n, dim);
     unsafe {
-        special1_kernel::launch_unchecked::<R>(
+        special1_kernel::launch_unchecked(
             &client,
             count,
             dim,
-            ArrayArg::from_raw_parts(x, n),
-            ArrayArg::from_raw_parts(out.clone(), n),
+            BufferArg::from_raw_parts(x, n),
+            BufferArg::from_raw_parts(out.clone(), n),
             n as u32,
             which,
         );
@@ -421,13 +416,13 @@ fn eval2_on_device(which: u32, xs: &[f32], ys: &[f32]) -> Vec<f32> {
     let dim = CubeDim::new_1d(64);
     let count = cubecl::calculate_cube_count_elemwise(&client, n, dim);
     unsafe {
-        special2_kernel::launch_unchecked::<R>(
+        special2_kernel::launch_unchecked(
             &client,
             count,
             dim,
-            ArrayArg::from_raw_parts(a, n),
-            ArrayArg::from_raw_parts(b, n),
-            ArrayArg::from_raw_parts(out.clone(), n),
+            BufferArg::from_raw_parts(a, n),
+            BufferArg::from_raw_parts(b, n),
+            BufferArg::from_raw_parts(out.clone(), n),
             n as u32,
             which,
         );
@@ -444,7 +439,7 @@ fn sweep(lo: f32, hi: f32, n: usize) -> Vec<f32> {
 
 #[test]
 fn special_device_matches_host_bit_for_bit() {
-    let probe = libm_probe();
+    let probe = arithmetic_probe();
     if !probe.agrees() {
         println!(
             "skipped: this backend's libm is not the host's, so the twins cannot agree \
@@ -540,7 +535,7 @@ fn twin_budget(name: &str) -> f32 {
 /// On a backend whose libm agrees, every error here is zero.
 #[test]
 fn special_device_matches_host_within_budget() {
-    let agrees = libm_probe().agrees();
+    let agrees = arithmetic_probe().agrees();
     let mut over = Vec::new();
     let mut check = |name: &str, floor: f32, x: f32, got: f32, want: f32| {
         let err = if got.is_nan() && want.is_nan() {
@@ -550,7 +545,7 @@ fn special_device_matches_host_within_budget() {
         };
         if agrees && got.to_bits() != want.to_bits() && !(got.is_nan() && want.is_nan()) {
             over.push(format!(
-                "{name}({x:e}): {got} vs {want}, but the libm probe agrees"
+                "{name}({x:e}): {got} vs {want}, but the arithmetic probe agrees"
             ));
         }
         err
@@ -659,7 +654,7 @@ fn special_matches_reference_values() {
 
 /// The library calls the special functions are built on, side by side.
 #[cube(launch_unchecked)]
-fn libm_kernel(x: &Array<f32>, out: &mut Array<f32>, n: u32) {
+fn arithmetic_kernel(x: &[f32], out: &mut [f32], n: u32) {
     if ABSOLUTE_POS < n as usize {
         let v = x[ABSOLUTE_POS];
         out[ABSOLUTE_POS] = f32::exp(v);
@@ -669,14 +664,17 @@ fn libm_kernel(x: &Array<f32>, out: &mut Array<f32>, n: u32) {
         out[4 * n as usize + ABSOLUTE_POS] = f32::tan(v);
         out[5 * n as usize + ABSOLUTE_POS] = f32::floor(v * 128.0f32);
         out[6 * n as usize + ABSOLUTE_POS] = f32::powf(f32::abs(v) + 0.5f32, 1.5f32);
+        out[7 * n as usize + ABSOLUTE_POS] = v * 1.0000001f32 - v;
     }
 }
 
-/// What [`libm_kernel`] computes, in order.
-const LIBM_NAMES: [&str; 7] = ["exp", "ln", "sqrt", "sin", "tan", "floor", "powf"];
+/// What [`arithmetic_kernel`] computes, in order.
+const PROBE_NAMES: [&str; 8] = [
+    "exp", "ln", "sqrt", "sin", "tan", "floor", "powf", "mul-sub",
+];
 
 /// One primitive's disagreement with the host over the probe's sweep.
-struct LibmRow {
+struct ProbeRow {
     name: &'static str,
     differ: usize,
     total: usize,
@@ -687,12 +685,12 @@ struct LibmRow {
     worst_scaled: f32,
 }
 
-/// Whether this backend's libm is the host's, primitive by primitive.
-struct LibmProbe {
-    rows: Vec<LibmRow>,
+/// Whether the backend agrees with host arithmetic, primitive by primitive.
+struct ArithmeticProbe {
+    rows: Vec<ProbeRow>,
 }
 
-impl LibmProbe {
+impl ArithmeticProbe {
     fn agrees(&self) -> bool {
         self.rows.iter().all(|r| r.differ == 0)
     }
@@ -717,32 +715,31 @@ impl LibmProbe {
     }
 }
 
-/// Run the library calls the special functions are built on and compare each with
-/// the host's.
-fn libm_probe() -> LibmProbe {
+/// Compare the elementary operations and floating-point contraction with the host.
+fn arithmetic_probe() -> ArithmeticProbe {
     let client = R::client(&<R as Runtime>::Device::default());
     let xs = sweep(-6.0, 6.0, 512);
     let n = xs.len();
     let x = client.create_from_slice(f32::as_bytes(&xs));
-    let out = client.empty(n * 7 * 4);
+    let out = client.empty(n * PROBE_NAMES.len() * size_of::<f32>());
     let dim = CubeDim::new_1d(64);
     let count = cubecl::calculate_cube_count_elemwise(&client, n, dim);
     unsafe {
-        libm_kernel::launch_unchecked::<R>(
+        arithmetic_kernel::launch_unchecked(
             &client,
             count,
             dim,
-            ArrayArg::from_raw_parts(x, n),
-            ArrayArg::from_raw_parts(out.clone(), n * 7),
+            BufferArg::from_raw_parts(x, n),
+            BufferArg::from_raw_parts(out.clone(), n * PROBE_NAMES.len()),
             n as u32,
         );
     }
     let got = f32::from_bytes(&read_checked(&client, out)).to_vec();
-    let rows = LIBM_NAMES
+    let rows = PROBE_NAMES
         .iter()
         .enumerate()
         .map(|(k, name)| {
-            let mut row = LibmRow {
+            let mut row = ProbeRow {
                 name,
                 differ: 0,
                 total: n,
@@ -757,7 +754,8 @@ fn libm_probe() -> LibmProbe {
                     3 => v.sin(),
                     4 => v.tan(),
                     5 => (v * 128.0).floor(),
-                    _ => (v.abs() + 0.5).powf(1.5),
+                    6 => (v.abs() + 0.5).powf(1.5),
+                    _ => v * 1.0000001 - v,
                 };
                 let g = got[k * n + i];
                 if g.to_bits() != want.to_bits() {
@@ -769,7 +767,7 @@ fn libm_probe() -> LibmProbe {
             row
         })
         .collect();
-    LibmProbe { rows }
+    ArithmeticProbe { rows }
 }
 
 /// How far from the host a device primitive may be, on its own scale, and still
@@ -796,8 +794,11 @@ fn libm_sane_ulp(name: &str) -> f32 {
 #[test]
 fn libm_primitives_agree_with_the_host() {
     let device = mamba3::backend::Device::<R>::default();
-    let probe = libm_probe();
-    println!("libm on {} against the host:", device.name());
+    let probe = arithmetic_probe();
+    println!(
+        "floating-point operations on {} against the host:",
+        device.name()
+    );
     for row in &probe.rows {
         println!(
             "  {:>5}: {:>3}/{} differ, worst {:7.2} ulp ({:5.2} on its own scale)",
@@ -806,8 +807,12 @@ fn libm_primitives_agree_with_the_host() {
     }
     if device.name() == "cpu" {
         assert!(
-            probe.agrees(),
-            "the CPU runtime is the bit-exact reference, and its libm differs: {}",
+            probe
+                .rows
+                .iter()
+                .filter(|row| row.name != "mul-sub")
+                .all(|row| row.differ == 0),
+            "the CPU runtime’s libm differs from the host: {}",
             probe.summary()
         );
     }
@@ -1127,7 +1132,7 @@ fn twin_results(kind: Kind, device: &Device<Auto>) -> Vec<(&'static str, Vec<f32
 /// checks the same results to a tolerance instead.
 #[test]
 fn every_distribution_matches_its_host_twin_bit_for_bit() {
-    let probe = libm_probe();
+    let probe = arithmetic_probe();
     if !probe.agrees() {
         println!(
             "skipped: this backend's libm is not the host's ({}); \
@@ -1159,7 +1164,7 @@ fn every_distribution_matches_its_host_twin_bit_for_bit() {
 /// operation measured at 64 ulp or less. The exceptions are formulas that cancel,
 /// where a few ulp of libm difference in an input become hundreds in the result;
 /// they are as far from the *true* value on the host as the device is from the host.
-fn distribution_twin_budget(kind: Kind, op: &str) -> f32 {
+fn distribution_twin_budget(kind: Kind, op: &str, backend: &str) -> f32 {
     match (kind, op) {
         // `tan` near `π/2`: the probe's own `tan` is 292 ulp off on its scale there.
         (Kind::HalfCauchy, "icdf") => 512.0,   // 134
@@ -1170,6 +1175,8 @@ fn distribution_twin_budget(kind: Kind, op: &str) -> f32 {
         // a half digits just above `|t| = 0.02`, where the series takes over.
         (Kind::ContinuousBernoulli, "mean") => 1024.0, // 384
         (Kind::ContinuousBernoulli, "variance") => 8192.0, // 3234
+        // WGSL on Radeon 860M, measured at 490 ulp on CubeCL 0.10 and 0.11.
+        (Kind::VonMises, "sample") if backend == "wgpu<wgsl>" => 512.0,
         // `lgamma` differences, as in `log_binom_f32`.
         (Kind::Binomial, "log_prob") => 256.0,         // 96
         (Kind::NegativeBinomial, "log_prob") => 256.0, // 80
@@ -1190,12 +1197,12 @@ const REJECTION_DISAGREEMENTS: usize = BATCH / 20;
 #[test]
 fn every_distribution_matches_its_host_twin_within_budget() {
     let device = Device::<Auto>::default();
-    let agrees = libm_probe().agrees();
+    let agrees = arithmetic_probe().agrees();
     let mut problems = Vec::new();
     let mut worst_overall = 0.0f32;
     for kind in Kind::ALL {
         for (op, got, want) in twin_results(kind, &device) {
-            let budget = distribution_twin_budget(kind, op);
+            let budget = distribution_twin_budget(kind, op, device.name());
             let mut worst = 0.0f32;
             let mut outside = 0usize;
             let mut farthest = (0.0f32, 0usize);
@@ -1232,7 +1239,7 @@ fn every_distribution_matches_its_host_twin_within_budget() {
             };
             if agrees && (worst > 0.0 || outside > 0) {
                 problems.push(format!(
-                    "{kind:?}.{op} differs from its host twin although the libm probe agrees"
+                    "{kind:?}.{op} differs from its host twin although the arithmetic probe agrees"
                 ));
             } else if outside > allowed {
                 problems.push(format!(

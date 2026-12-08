@@ -284,7 +284,7 @@ fn training_estimate_tracks_in_use_peak() {
     // freed buffers pooled, so reserved is a high-water mark of the pool,
     // not the live sum (matmul autotune scratch stays pooled too).
     use mamba3::backend::memory_snapshot;
-    use mamba3::cubecl::stream_id::StreamId;
+    use cubecl_environment::stream::StreamId;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 

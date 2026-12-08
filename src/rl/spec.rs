@@ -22,7 +22,7 @@
 use crate::autograd::Var;
 use crate::backend::FloatElem;
 use crate::error::{Error, Result};
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 /// One kind of entity in an observation: `count` slots of `features` values each,
 /// every slot followed by its presence flag.

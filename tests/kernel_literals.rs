@@ -204,7 +204,7 @@ fn the_scan_finds_literals_in_kernels_and_nowhere_else() {
         }
 
         #[cube(launch_unchecked)]
-        fn also_bad<F: Float>(out: &mut Array<F>) {
+        fn also_bad<F: Float>(out: &mut [F]) {
             out[0] = F::nan();
         }
 

@@ -68,9 +68,7 @@ fn trainer() -> Trainer<R, f32, AdamW<R, f32>> {
 /// Bytes held by live buffers, once the queue has drained.
 fn bytes_in_use(device: &Device<R>) -> u64 {
     device.synchronize();
-    device
-        .client()
-        .memory_usage()
+    mamba3::backend::memory_snapshot(device)
         .expect("the runtime reports its memory")
         .bytes_in_use
 }

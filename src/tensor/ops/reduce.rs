@@ -23,6 +23,7 @@
 //! lanes are folded at the end — so a wide `sum_dim` can differ from a narrow one in
 //! the last bits.
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d, line_size_for};
@@ -148,9 +149,9 @@ macro_rules! reduce_op {
         ///
         /// With a vector width of `N` a unit owns `N` adjacent `inner` lanes.
         #[cube(launch_unchecked)]
-        fn $kernel<F: Float + CubeElement, N: Size>(
-            input: &Array<Vector<F, N>>,
-            output: &mut Array<Vector<F, N>>,
+        fn $kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+            input: &[Vector<F, N>],
+            output: &mut [Vector<F, N>],
             scale: F,
             axis_len: usize,
             inner: usize,
@@ -187,9 +188,9 @@ macro_rules! reduce_op {
         /// The `inner == 1` case: the reduced axis is contiguous, so a unit walks it
         /// `N` elements at a time and folds the lanes at the end.
         #[cube(launch_unchecked)]
-        fn $folded<F: Float + CubeElement, N: Size>(
-            input: &Array<Vector<F, N>>,
-            output: &mut Array<F>,
+        fn $folded<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+            input: &[Vector<F, N>],
+            output: &mut [F],
             scale: F,
             axis_lines: usize,
         ) {
@@ -216,11 +217,11 @@ macro_rules! reduce_op {
                     let $v = input[base + step];
                     lanes = $body;
                 }
-                let mut folded = lanes[0];
+                let mut folded = lanes.extract(0usize);
                 #[unroll]
                 for lane in 1..N::value() {
                     let $acc = folded;
-                    let $v = lanes[lane];
+                    let $v = lanes.extract(lane);
                     folded = $body;
                 }
                 output[ABSOLUTE_POS] = folded * scale;
@@ -285,10 +286,10 @@ macro_rules! reduce_op {
                 return Ok(out);
             }
             if inner == 1 {
-                let line = line_size_for::<R, E>(input.client(), axis_len);
+                let line = line_size_for::<E>(input.client(), axis_len);
                 let (count, dim) = launch_1d(input.client(), n, axis_len);
                 unsafe {
-                    $folded::launch_unchecked::<E, R>(
+                    $folded::launch_unchecked::<E>(
                         input.client(),
                         count,
                         dim,
@@ -300,10 +301,10 @@ macro_rules! reduce_op {
                     );
                 }
             } else {
-                let line = line_size_for::<R, E>(input.client(), inner);
+                let line = line_size_for::<E>(input.client(), inner);
                 let (count, dim) = launch_1d(input.client(), n / line, axis_len * line);
                 unsafe {
-                    $kernel::launch_unchecked::<E, R>(
+                    $kernel::launch_unchecked::<E>(
                         input.client(),
                         count,
                         dim,
@@ -358,9 +359,9 @@ pub fn mean_dim<R: Runtime, E: FloatElem>(
 /// reason given above [`reduce_op`]; `partials <= lines` is what makes that in range,
 /// and the caller guarantees it.
 #[cube(launch_unchecked)]
-fn sum_all_partial_kernel<F: Float + CubeElement, N: Size>(
-    input: &Array<Vector<F, N>>,
-    output: &mut Array<F>,
+fn sum_all_partial_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, N: Size>(
+    input: &[Vector<F, N>],
+    output: &mut [F],
     lines: usize,
     scale: F,
 ) {
@@ -372,10 +373,10 @@ fn sum_all_partial_kernel<F: Float + CubeElement, N: Size>(
             lanes += input[i];
             i += partials;
         }
-        let mut folded = lanes[0];
+        let mut folded = lanes.extract(0usize);
         #[unroll]
         for lane in 1..N::value() {
-            folded += lanes[lane];
+            folded += lanes.extract(lane);
         }
         output[ABSOLUTE_POS] = folded * scale;
     }
@@ -419,7 +420,7 @@ pub fn sum_all_scaled<R: Runtime, E: FloatElem>(
     let mut current = input.flatten();
     while current.len() > 1 {
         let n = current.len();
-        let line = line_size_for::<R, E>(current.client(), n);
+        let line = line_size_for::<E>(current.client(), n);
         let lines = n / line;
         // `ceil(n / 32)` is strictly less than `n` for every `n > 1`, so the buffer
         // always shrinks and the loop always ends.
@@ -431,7 +432,7 @@ pub fn sum_all_scaled<R: Runtime, E: FloatElem>(
         let last = partials == 1;
         let (count, dim) = launch_1d(current.client(), partials, (lines / partials) * line);
         unsafe {
-            sum_all_partial_kernel::launch_unchecked::<E, R>(
+            sum_all_partial_kernel::launch_unchecked::<E>(
                 current.client(),
                 count,
                 dim,
@@ -455,9 +456,9 @@ pub fn mean_all<R: Runtime, E: FloatElem>(input: &Tensor<R, E>) -> Result<Tensor
 }
 
 #[cube(launch_unchecked)]
-fn argmax_kernel<F: Float + CubeElement>(
-    input: &Array<F>,
-    output: &mut Array<u32>,
+fn argmax_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    input: &[F],
+    output: &mut [u32],
     axis_len: usize,
     inner: usize,
 ) {
@@ -496,7 +497,7 @@ pub fn argmax<R: Runtime, E: FloatElem>(
     }
     let (count, dim) = launch_1d(input.client(), n, axis_len);
     unsafe {
-        argmax_kernel::launch_unchecked::<E, R>(
+        argmax_kernel::launch_unchecked::<E>(
             input.client(),
             count,
             dim,

@@ -38,7 +38,7 @@
 
 use std::path::Path;
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 use serde::Deserialize;
 
 use crate::autograd::Var;

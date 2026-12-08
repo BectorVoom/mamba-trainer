@@ -5,7 +5,7 @@
 //! *composed* from these, so its gradient is correct by construction. Fusing a
 //! composed op later is a performance change, never a correctness one.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::FloatElem;
 use crate::error::{Error, Result};

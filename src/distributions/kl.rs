@@ -29,7 +29,7 @@
 //! returned, arrived at by overflow rather than by a branch so that the shape of the
 //! computation does not depend on the data.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::FloatElem;

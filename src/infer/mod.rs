@@ -6,7 +6,7 @@
 //! holding the SSM state (and convolution history) for Mamba layers and a
 //! key/value cache for any attention layers in a hybrid.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::{Device, FloatElem};
 use crate::error::{Error, Result};

@@ -33,6 +33,7 @@
 //!
 //! Everything accumulates in `f32` whatever the storage type.
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{FloatElem, launch_1d};
@@ -68,9 +69,9 @@ pub enum ScanDecay<'a, R: Runtime, E: FloatElem> {
 
 /// `a_t` for `row`, from whichever form the scan was given.
 #[cube]
-fn log_decay<F: Float + CubeElement>(
-    a: &Array<F>,
-    a_head: &Array<F>,
+fn log_decay<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    a: &[F],
+    a_head: &[F],
     row: usize,
     h: usize,
     #[comptime] rate: bool,
@@ -84,18 +85,18 @@ fn log_decay<F: Float + CubeElement>(
 
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn ssd_scan_kernel<F: Float + CubeElement, V: Size>(
-    x: &Array<F>,
-    b: &Array<Vector<F, V>>,
-    c: &Array<Vector<F, V>>,
-    a: &Array<F>,
-    a_head: &Array<F>,
-    g: &Array<F>,
-    w: &Array<F>,
-    init: &Array<F>,
-    skip: &Array<F>,
-    y: &mut Array<F>,
-    ckpt: &mut Array<f32>,
+fn ssd_scan_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, V: Size>(
+    x: &[F],
+    b: &[Vector<F, V>],
+    c: &[Vector<F, V>],
+    a: &[F],
+    a_head: &[F],
+    g: &[F],
+    w: &[F],
+    init: &[F],
+    skip: &[F],
+    y: &mut [F],
+    ckpt: &mut [f32],
     seq: usize,
     heads: usize,
     head_dim: usize,
@@ -155,14 +156,14 @@ fn ssd_scan_kernel<F: Float + CubeElement, V: Size>(
 /// b[0..N], c[0..N]]`. Steps past the end read row 0 (and are never used).
 #[cube]
 #[allow(clippy::too_many_arguments)]
-fn scan_step_inputs<F: Float + CubeElement, V: Size>(
-    x: &Array<F>,
-    b: &Array<Vector<F, V>>,
-    c: &Array<Vector<F, V>>,
-    a: &Array<F>,
-    a_head: &Array<F>,
-    g: &Array<F>,
-    w: &Array<F>,
+fn scan_step_inputs<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, V: Size>(
+    x: &[F],
+    b: &[Vector<F, V>],
+    c: &[Vector<F, V>],
+    a: &[F],
+    a_head: &[F],
+    g: &[F],
+    w: &[F],
     inp: &mut Array<f32>,
     bi: usize,
     h: usize,
@@ -189,8 +190,8 @@ fn scan_step_inputs<F: Float + CubeElement, V: Size>(
         let bvec = b[base + j];
         #[unroll]
         for k in 0..vw {
-            inp[comptime!(4 + j * vw + k)] = f32::cast_from(bvec[k]);
-            inp[comptime!(4 + n_state + j * vw + k)] = f32::cast_from(cvec[k]);
+            inp[comptime!(4 + j * vw + k)] = f32::cast_from(bvec.extract(k));
+            inp[comptime!(4 + n_state + j * vw + k)] = f32::cast_from(cvec.extract(k));
         }
     }
 }
@@ -198,11 +199,11 @@ fn scan_step_inputs<F: Float + CubeElement, V: Size>(
 /// One forward step of unit `(bh, p)` from inputs [`scan_step_inputs`] loaded.
 #[cube]
 #[allow(clippy::too_many_arguments)]
-fn scan_step<F: Float + CubeElement>(
+fn scan_step<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
     s: &mut Array<f32>,
     inp: &Array<f32>,
-    y: &mut Array<F>,
-    ckpt: &mut Array<f32>,
+    y: &mut [F],
+    ckpt: &mut [f32],
     bh: usize,
     bi: usize,
     h: usize,
@@ -248,27 +249,27 @@ fn scan_step<F: Float + CubeElement>(
 
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn ssd_scan_backward_kernel<F: Float + CubeElement, V: Size>(
-    dy: &Array<F>,
-    x: &Array<F>,
-    b: &Array<Vector<F, V>>,
-    c: &Array<Vector<F, V>>,
-    a: &Array<F>,
-    a_head: &Array<F>,
-    g: &Array<F>,
-    w: &Array<F>,
-    init: &Array<F>,
-    skip: &Array<F>,
-    ckpt: &mut Array<f32>,
-    dx: &mut Array<F>,
-    db: &mut Array<F>,
-    dc: &mut Array<F>,
-    da: &mut Array<F>,
-    dg: &mut Array<F>,
-    dw: &mut Array<F>,
-    dinit: &mut Array<F>,
-    head_part: &mut Array<f32>,
-    skip_part: &mut Array<f32>,
+fn ssd_scan_backward_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>, V: Size>(
+    dy: &[F],
+    x: &[F],
+    b: &[Vector<F, V>],
+    c: &[Vector<F, V>],
+    a: &[F],
+    a_head: &[F],
+    g: &[F],
+    w: &[F],
+    init: &[F],
+    skip: &[F],
+    ckpt: &mut [f32],
+    dx: &mut [F],
+    db: &mut [F],
+    dc: &mut [F],
+    da: &mut [F],
+    dg: &mut [F],
+    dw: &mut [F],
+    dinit: &mut [F],
+    head_part: &mut [f32],
+    skip_part: &mut [f32],
     seq: usize,
     heads: usize,
     head_dim: usize,
@@ -337,7 +338,7 @@ fn ssd_scan_backward_kernel<F: Float + CubeElement, V: Size>(
     let cols = comptime!(2 * n_state + 4);
     let flush_per_unit = comptime!((seg_len * (2 * n_state + 4)).div_ceil(group));
     // One segment of per-plane partials; also holds the final per-unit sums.
-    let mut red = SharedMemory::<f32>::new(comptime!(
+    let mut red = Shared::<[f32]>::new_slice(comptime!(
         (groups * seg_len * max_planes * (2 * n_state + 4)).max(2 * groups * group)
     ));
 
@@ -371,7 +372,7 @@ fn ssd_scan_backward_kernel<F: Float + CubeElement, V: Size>(
             #[unroll]
             for k in 0..vw {
                 let i = comptime!(j * vw + k);
-                s[i] = e * s[i] + wx * f32::cast_from(bvec[k]);
+                s[i] = e * s[i] + wx * f32::cast_from(bvec.extract(k));
             }
         }
     }
@@ -424,7 +425,7 @@ fn ssd_scan_backward_kernel<F: Float + CubeElement, V: Size>(
                     #[unroll]
                     for k2 in 0..vw {
                         let i = comptime!(j * vw + k2);
-                        s[i] = e * s[i] + wx * f32::cast_from(bvec[k2]);
+                        s[i] = e * s[i] + wx * f32::cast_from(bvec.extract(k2));
                     }
                 }
             }
@@ -451,8 +452,8 @@ fn ssd_scan_backward_kernel<F: Float + CubeElement, V: Size>(
                 #[unroll]
                 for k2 in 0..vw {
                     let i = comptime!(j * vw + k2);
-                    bv[i] = f32::cast_from(bvec[k2]);
-                    cv[i] = f32::cast_from(cvec[k2]);
+                    bv[i] = f32::cast_from(bvec.extract(k2));
+                    cv[i] = f32::cast_from(cvec.extract(k2));
                 }
             }
             // S_{t-1}.
@@ -631,7 +632,7 @@ fn scan_chunk() -> usize {
 /// shared-memory tiles cut the straight-line code and the live ranges; loops
 /// that index REGISTER arrays by the loop variable stay unrolled, because a
 /// runtime index into a register array would put the array in scratch.
-fn scan_rolled<R: Runtime>(client: &ComputeClient<R>) -> bool {
+fn scan_rolled(client: &Client) -> bool {
     static ROLLED_OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     match ROLLED_OVERRIDE.get_or_init(|| match std::env::var("MAMBA3_SCAN_ROLLED").as_deref() {
         Ok("1") => Some(true),
@@ -639,7 +640,7 @@ fn scan_rolled<R: Runtime>(client: &ComputeClient<R>) -> bool {
         _ => None,
     }) {
         Some(rolled) => *rolled,
-        None => R::name(client) == "hip",
+        None => client.name() == "hip",
     }
 }
 
@@ -662,15 +663,15 @@ const fn chunked_scalar(_head_dim: usize, state: usize, chunk: usize) -> usize {
 /// the join, which serialises the chunk's loads on the full memory latency.
 #[cube]
 #[allow(clippy::too_many_arguments)]
-fn fetch_chunk<F: Float + CubeElement>(
-    dy: &Array<F>,
-    x: &Array<F>,
-    b: &Array<F>,
-    c: &Array<F>,
-    a: &Array<F>,
-    g: &Array<F>,
-    w: &Array<F>,
-    ckpt: &Array<f32>,
+fn fetch_chunk<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    dy: &[F],
+    x: &[F],
+    b: &[F],
+    c: &[F],
+    a: &[F],
+    g: &[F],
+    w: &[F],
+    ckpt: &[f32],
     rx: &mut Array<f32>,
     rbc: &mut Array<f32>,
     rs0: &mut Array<f32>,
@@ -782,26 +783,26 @@ const fn chunked_shared(head_dim: usize, state: usize, chunk: usize) -> usize {
 /// the per-step adjoint spent its time on cross-lane reductions.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
-fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
-    dy: &Array<F>,
-    x: &Array<F>,
-    b: &Array<F>,
-    c: &Array<F>,
-    a: &Array<F>,
-    a_head: &Array<F>,
-    g: &Array<F>,
-    w: &Array<F>,
-    skip: &Array<F>,
-    ckpt: &Array<f32>,
-    dx: &mut Array<F>,
-    db: &mut Array<F>,
-    dc: &mut Array<F>,
-    da: &mut Array<F>,
-    dg: &mut Array<F>,
-    dw: &mut Array<F>,
-    dinit: &mut Array<F>,
-    head_part: &mut Array<f32>,
-    skip_part: &mut Array<f32>,
+fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    dy: &[F],
+    x: &[F],
+    b: &[F],
+    c: &[F],
+    a: &[F],
+    a_head: &[F],
+    g: &[F],
+    w: &[F],
+    skip: &[F],
+    ckpt: &[f32],
+    dx: &mut [F],
+    db: &mut [F],
+    dc: &mut [F],
+    da: &mut [F],
+    dg: &mut [F],
+    dw: &mut [F],
+    dinit: &mut [F],
+    head_part: &mut [f32],
+    skip_part: &mut [f32],
     seq: usize,
     heads: usize,
     segs: usize,
@@ -836,17 +837,17 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
     // [pd, nn/4+1] vectors. Scalar shared: CB/M, dM/Q, K, Kw [L, L];
     // per-step vectors; row-dot partials; reduction pads.
     let mut sx =
-        SharedMemory::<Vector<f32, Const<4>>>::new(comptime!(chunk * (pd / 4 + 1)));
+        Shared::<[Vector<f32, Const<4>>]>::new_slice(comptime!(chunk * (pd / 4 + 1)));
     let mut sdy =
-        SharedMemory::<Vector<f32, Const<4>>>::new(comptime!(chunk * (pd / 4 + 1)));
+        Shared::<[Vector<f32, Const<4>>]>::new_slice(comptime!(chunk * (pd / 4 + 1)));
     let mut sb =
-        SharedMemory::<Vector<f32, Const<4>>>::new(comptime!(chunk * (nn / 4 + 1)));
+        Shared::<[Vector<f32, Const<4>>]>::new_slice(comptime!(chunk * (nn / 4 + 1)));
     let mut sc =
-        SharedMemory::<Vector<f32, Const<4>>>::new(comptime!(chunk * (nn / 4 + 1)));
+        Shared::<[Vector<f32, Const<4>>]>::new_slice(comptime!(chunk * (nn / 4 + 1)));
     let mut ss0 =
-        SharedMemory::<Vector<f32, Const<4>>>::new(comptime!(pd * (nn / 4 + 1)));
+        Shared::<[Vector<f32, Const<4>>]>::new_slice(comptime!(pd * (nn / 4 + 1)));
     let mut sds =
-        SharedMemory::<Vector<f32, Const<4>>>::new(comptime!(pd * (nn / 4 + 1)));
+        Shared::<[Vector<f32, Const<4>>]>::new_slice(comptime!(pd * (nn / 4 + 1)));
     let o_cb = 0usize;
     let o_dm = o_cb + comptime!(chunk * chunk);
     let o_k = o_cb + comptime!(2 * chunk * chunk);
@@ -866,7 +867,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
     let o_xsb = o_ysc + comptime!(chunk * nn / 4);
     let o_red = o_xsb + comptime!(chunk * nn / 4);
     let o_tail = o_red + comptime!(2 * CHUNK_UNITS);
-    let mut sm = SharedMemory::<f32>::new(comptime!(chunked_scalar(pd, nn, chunk)));
+    let mut sm = Shared::<[f32]>::new_slice(comptime!(chunked_scalar(pd, nn, chunk)));
 
     // dS leaving the last chunk: no gradient enters after the sequence.
     #[unroll]
@@ -908,12 +909,12 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                 let mut vy = Vector::<f32, Const<4>>::empty();
                 #[unroll]
                 for j in 0..4usize {
-                    vx[j] = select(live, rx[k * 4 + j], 0.0f32);
-                    vy[j] = select(
+                    vx.insert(j, select(live, rx[k * 4 + j], 0.0f32));
+                    vy.insert(j, select(
                         live,
                         rx[comptime!((chunk * pd / 4).div_ceil(CHUNK_UNITS) * 4) + k * 4 + j],
                         0.0f32,
-                    );
+                    ));
                 }
                 sx[row * xsv + cv] = vx;
                 sdy[row * xsv + cv] = vy;
@@ -930,12 +931,12 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                 let mut vc = Vector::<f32, Const<4>>::empty();
                 #[unroll]
                 for j in 0..4usize {
-                    vb[j] = select(live, rbc[k * 4 + j], 0.0f32);
-                    vc[j] = select(
+                    vb.insert(j, select(live, rbc[k * 4 + j], 0.0f32));
+                    vc.insert(j, select(
                         live,
                         rbc[comptime!((chunk * nn / 4).div_ceil(CHUNK_UNITS) * 4) + k * 4 + j],
                         0.0f32,
-                    );
+                    ));
                 }
                 sb[row * nsv + cv] = vb;
                 sc[row * nsv + cv] = vc;
@@ -950,7 +951,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                 let mut vs = Vector::<f32, Const<4>>::empty();
                 #[unroll]
                 for j in 0..4usize {
-                    vs[j] = rs0[k * 4 + j];
+                    vs.insert(j, rs0[k * 4 + j]);
                 }
                 ss0[p * nsv + nv] = vs;
             }
@@ -1008,7 +1009,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                     let bv = sb[tau * nsv + nv];
                     #[unroll]
                     for k in 0..4usize {
-                        cb += cv[k] * bv[k];
+                        cb += cv.extract(k) * bv.extract(k);
                     }
                 }
                 let mut dm = 0.0f32;
@@ -1018,7 +1019,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                     let xv = sx[tau * xsv + pv];
                     #[unroll]
                     for k in 0..4usize {
-                        dm += dyv[k] * xv[k];
+                        dm += dyv.extract(k) * xv.extract(k);
                     }
                 }
                 sm[o_cb + item] = cb;
@@ -1083,7 +1084,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                     let bvec = sdy[k * xsv + cv];
                     #[unroll]
                     for j in 0..4usize {
-                        acc[j] += a * bvec[j];
+                        acc[j] += a * bvec.extract(j);
                     }
                 }
                 // B dSᵀ: one B vector and one dS vector per p column.
@@ -1095,7 +1096,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                         let dsvec = sds[(col0 + j) * nsv + nv];
                         #[unroll]
                         for q in 0..4usize {
-                            acc2[j] += bvec[q] * dsvec[q];
+                            acc2[j] += bvec.extract(q) * dsvec.extract(q);
                         }
                     }
                 }
@@ -1106,7 +1107,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                     #[unroll]
                     for j in 0..4usize {
                         let col = col0 + j;
-                        let v = acc[j] + u * acc2[j] + d_skip * dyrow[j];
+                        let v = acc[j] + u * acc2[j] + d_skip * dyrow.extract(j);
                         dx[grow * pd + col] = F::cast_from(v);
                     }
                 }
@@ -1136,7 +1137,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                         let bvec = sb[k * nsv + cv];
                         #[unroll]
                         for j in 0..4usize {
-                            acc[j] += a * bvec[j];
+                            acc[j] += a * bvec.extract(j);
                         }
                     }
                     #[unroll(!rolled)]
@@ -1147,7 +1148,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                             let svec = ss0[(pv * 4 + j) * nsv + cv];
                             #[unroll]
                             for q in 0..4usize {
-                                acc2[q] += dyvec[j] * svec[q];
+                                acc2[q] += dyvec.extract(j) * svec.extract(q);
                             }
                         }
                     }
@@ -1157,7 +1158,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                     let mut part = 0.0f32;
                     #[unroll]
                     for j in 0..4usize {
-                        part += acc2[j] * cvec[j];
+                        part += acc2[j] * cvec.extract(j);
                         if r < len {
                             dc[grow * nn + cv * 4 + j] = F::cast_from(acc[j] + ea * acc2[j]);
                         }
@@ -1181,7 +1182,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                         let cvec = sc[k * nsv + cv];
                         #[unroll]
                         for j in 0..4usize {
-                            acc[j] += a * cvec[j];
+                            acc[j] += a * cvec.extract(j);
                         }
                     }
                     #[unroll(!rolled)]
@@ -1192,7 +1193,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                             let dsvec = sds[(pv * 4 + j) * nsv + cv];
                             #[unroll]
                             for q in 0..4usize {
-                                acc2[q] += xvec[j] * dsvec[q];
+                                acc2[q] += xvec.extract(j) * dsvec.extract(q);
                             }
                         }
                     }
@@ -1202,7 +1203,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                     let mut part_b = 0.0f32;
                     #[unroll]
                     for j in 0..4usize {
-                        part_b += acc2[j] * bvec[j];
+                        part_b += acc2[j] * bvec.extract(j);
                         if r < len {
                             db[grow * nn + cv * 4 + j] = F::cast_from(acc[j] + u * acc2[j]);
                         }
@@ -1224,7 +1225,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                 let s0vec = ss0[p * nsv + nv];
                 #[unroll]
                 for q in 0..4usize {
-                    sdot += dsvec[q] * s0vec[q];
+                    sdot += dsvec.extract(q) * s0vec.extract(q);
                 }
             }
         }
@@ -1290,23 +1291,23 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                 for t in 0..comptime!(chunk) {
                     let ea = sm[o_ea + t];
                     let dyv = sdy[t * xsv + p0 / 4];
-                    let dy0 = select(hi, dyv[2], dyv[0]);
-                    let dy1 = select(hi, dyv[3], dyv[1]);
+                    let dy0 = select(hi, dyv.extract(2usize), dyv.extract(0usize));
+                    let dy1 = select(hi, dyv.extract(3usize), dyv.extract(1usize));
                     let a0 = dy0 * ea;
                     let a1 = dy1 * ea;
                     let cvec = sc[t * nsv + cv];
                     #[unroll]
                     for q in 0..4usize {
-                        acc[q] += a0 * cvec[q];
-                        acc[4 + q] += a1 * cvec[q];
+                        acc[q] += a0 * cvec.extract(q);
+                        acc[4 + q] += a1 * cvec.extract(q);
                     }
                 }
                 let mut v0 = sds[p0 * nsv + cv];
                 let mut v1 = sds[(p0 + 1) * nsv + cv];
                 #[unroll]
                 for q in 0..4usize {
-                    v0[q] = acc[q] + eend * v0[q];
-                    v1[q] = acc[4 + q] + eend * v1[q];
+                    v0.insert(q, acc[q] + eend * v0.extract(q));
+                    v1.insert(q, acc[4 + q] + eend * v1.extract(q));
                 }
                 sds[p0 * nsv + cv] = v0;
                 sds[(p0 + 1) * nsv + cv] = v1;
@@ -1343,7 +1344,7 @@ fn ssd_scan_backward_chunked_kernel<F: Float + CubeElement>(
                 let p = item / nn;
                 let n = item % nn;
                 dinit[bh * comptime!(pd * nn) + item] =
-                    F::cast_from(sds[p * nsv + n / 4][n % 4]);
+                    F::cast_from(sds[p * nsv + n / 4].extract_dynamic(n % 4));
             }
         }
     }
@@ -1431,8 +1432,8 @@ fn scan_dims<R: Runtime, E: FloatElem>(
 
 /// Vector width for the scan's `b` / `c` loads: one the device supports that
 /// divides `cols`, the state columns one unit reads.
-fn state_vector_width<R: Runtime, E: FloatElem>(client: &ComputeClient<R>, cols: usize) -> usize {
-    crate::backend::line_size_for::<R, E>(client, cols).min(4).max(1)
+fn state_vector_width<E: FloatElem>(client: &Client, cols: usize) -> usize {
+    crate::backend::line_size_for::<E>(client, cols).min(4).max(1)
 }
 
 /// How the backward kernel lays a problem out; the forward pass needs the same
@@ -1448,8 +1449,8 @@ struct BackwardLayout {
     max_planes: usize,
 }
 
-fn backward_layout<R: Runtime, E: FloatElem>(
-    client: &ComputeClient<R>,
+fn backward_layout<E: FloatElem>(
+    client: &Client,
     s: &ScanDims,
 ) -> BackwardLayout {
     let hw = &client.properties().hardware;
@@ -1466,7 +1467,7 @@ fn backward_layout<R: Runtime, E: FloatElem>(
     {
         split_bits += 1;
     }
-    let vw = state_vector_width::<R, E>(client, s.state >> split_bits);
+    let vw = state_vector_width::<E>(client, s.state >> split_bits);
     // A segment's states live in registers: `seg_len` steps of `n_per` columns.
     let n_per = s.state >> split_bits;
     let seg_len = if chunked_backward(client, s) {
@@ -1494,7 +1495,7 @@ fn backward_layout<R: Runtime, E: FloatElem>(
 /// chunk fits in shared memory. `MAMBA3_SCAN_BACKWARD=recurrent` forces the
 /// per-step kernel (read once per process, so forward and backward agree on the
 /// checkpoint spacing).
-fn chunked_backward<R: Runtime>(client: &ComputeClient<R>, s: &ScanDims) -> bool {
+fn chunked_backward(client: &Client, s: &ScanDims) -> bool {
     static FORCE_RECURRENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let recurrent = *FORCE_RECURRENT.get_or_init(|| {
         std::env::var("MAMBA3_SCAN_BACKWARD").is_ok_and(|v| v == "recurrent")
@@ -1567,17 +1568,17 @@ pub fn ssd_scan_saving<R: Runtime, E: FloatElem>(
         ScanDecay::Log(a) => (a, &placeholder, false),
         ScanDecay::Rate { dt, a_head } => (dt, a_head, true),
     };
-    let layout = backward_layout::<R, E>(x.client(), &s);
+    let layout = backward_layout::<E>(x.client(), &s);
     let bh = s.batch * s.heads;
     let ckpt = Tensor::<R, f32>::empty(
         Shape::new(vec![if save { bh * layout.segs * s.state * s.head_dim } else { 1 }]),
         x.device(),
     );
     let lanes = bh * s.head_dim;
-    let vw = state_vector_width::<R, E>(x.client(), s.state);
+    let vw = state_vector_width::<E>(x.client(), s.state);
     let (count, dim) = launch_1d(x.client(), lanes, s.seq * s.state * 4);
     unsafe {
-        ssd_scan_kernel::launch_unchecked::<E, R>(
+        ssd_scan_kernel::launch_unchecked::<E>(
             x.client(),
             count,
             dim,
@@ -1706,7 +1707,7 @@ pub fn ssd_scan_backward<R: Runtime, E: FloatElem>(
         let count = CubeCount::Static(x_cubes as u32, bh.div_ceil(x_cubes) as u32, 1);
         crate::backend::count_launch();
         unsafe {
-            ssd_scan_backward_chunked_kernel::launch_unchecked::<E, R>(
+            ssd_scan_backward_chunked_kernel::launch_unchecked::<E>(
                 x.client(),
                 count,
                 CubeDim::new_1d(CHUNK_UNITS as u32),
@@ -1738,7 +1739,7 @@ pub fn ssd_scan_backward<R: Runtime, E: FloatElem>(
                 rate,
                 skip.is_some(),
                 chunk,
-                scan_rolled::<R>(x.client()),
+                scan_rolled(x.client()),
             );
         }
         return finish_grads(grads, &head_part, &skip_part, &s, rate, skip.is_some());
@@ -1753,7 +1754,7 @@ pub fn ssd_scan_backward<R: Runtime, E: FloatElem>(
         group,
         groups,
         max_planes,
-    } = backward_layout::<R, E>(x.client(), &s);
+    } = backward_layout::<E>(x.client(), &s);
     let fresh;
     let ckpt = match saved {
         Some(saved) if saved.states.len() == bh * segs * s.state * s.head_dim => &saved.states,
@@ -1768,7 +1769,7 @@ pub fn ssd_scan_backward<R: Runtime, E: FloatElem>(
     let count = CubeCount::Static(x_cubes as u32, cubes.div_ceil(x_cubes) as u32, 1);
     crate::backend::count_launch();
     unsafe {
-        ssd_scan_backward_kernel::launch_unchecked::<E, R>(
+        ssd_scan_backward_kernel::launch_unchecked::<E>(
             x.client(),
             count,
             CubeDim::new_1d((groups * group) as u32),

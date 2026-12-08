@@ -4,7 +4,7 @@
 
 use mamba3::autograd::Var;
 use mamba3::backend::{Device, FloatElem};
-use mamba3::cubecl::prelude::Runtime;
+use mamba3::backends::Runtime;
 use mamba3::error::{Error, Result};
 use mamba3::nn::{Linear, LinearConfig, Module, ModuleVisitor};
 use mamba3::tensor::ops::random::Rng;

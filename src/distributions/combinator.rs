@@ -16,7 +16,7 @@
 //! from [`crate::autograd`] and are correct by construction. Nothing here needs a
 //! kernel of its own, and none of it reads back.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::FloatElem;

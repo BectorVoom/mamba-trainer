@@ -1,10 +1,5 @@
 use cubecl_core::prelude::Visibility;
 
-use crate::{
-    Dialect,
-    shared::{Component, KernelArg, Variable},
-};
-
 use super::BufferAttribute;
 use std::fmt::Display;
 
@@ -52,51 +47,12 @@ impl From<AddressSpace> for Visibility {
     }
 }
 
-impl<D: Dialect> From<&KernelArg<D>> for AddressSpace {
-    fn from(value: &KernelArg<D>) -> Self {
-        match value.vis {
+impl From<Visibility> for AddressSpace {
+    fn from(value: Visibility) -> Self {
+        match value {
             Visibility::Read => AddressSpace::ConstDevice,
             Visibility::ReadWrite => AddressSpace::Device,
-        }
-    }
-}
-
-impl<D: Dialect> From<&Variable<D>> for AddressSpace {
-    fn from(value: &Variable<D>) -> Self {
-        match value {
-            Variable::AbsolutePosBaseName
-            | Variable::AbsolutePosX
-            | Variable::AbsolutePosY
-            | Variable::AbsolutePosZ
-            | Variable::UnitPosBaseName
-            | Variable::UnitPosX
-            | Variable::UnitPosY
-            | Variable::UnitPosZ
-            | Variable::CubePosBaseName
-            | Variable::CubePosX
-            | Variable::CubePosY
-            | Variable::CubePosZ
-            | Variable::CubeDimBaseName
-            | Variable::CubeDimX
-            | Variable::CubeDimY
-            | Variable::CubeDimZ
-            | Variable::CubeCountBaseName
-            | Variable::CubeCountX
-            | Variable::CubeCountY
-            | Variable::CubeCountZ
-            | Variable::PlaneDim
-            | Variable::UnitPosPlane => AddressSpace::None,
-            Variable::GlobalInputArray(..) => AddressSpace::ConstDevice,
-            Variable::GlobalOutputArray(..) => AddressSpace::Device,
-            Variable::GlobalScalar { .. } => {
-                if value.is_const() {
-                    AddressSpace::ConstDevice
-                } else {
-                    AddressSpace::Device
-                }
-            }
-            Variable::SharedArray(..) => AddressSpace::ThreadGroup,
-            _ => AddressSpace::Thread,
+            Visibility::Uniform => AddressSpace::Constant,
         }
     }
 }

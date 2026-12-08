@@ -97,7 +97,7 @@ fn main() -> Result<()> {
 
     let in_use = || {
         device.synchronize();
-        device.client().memory_usage().ok().map(|u| u.bytes_in_use)
+        mamba3::backend::memory_snapshot(&device).map(|u| u.bytes_in_use)
     };
     let idle = in_use();
     let forward = || -> Result<Var<R, f32>> {

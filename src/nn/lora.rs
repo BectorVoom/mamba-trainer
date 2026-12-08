@@ -5,7 +5,7 @@
 //! [`Linear`](crate::nn::Linear) neither copies nor rebuilds the base weight — and
 //! [`LoraLinear::merge_into`] folds the update back so inference pays nothing.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::{Device, FloatElem};

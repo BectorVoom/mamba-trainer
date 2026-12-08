@@ -9,7 +9,7 @@
 //! `crew_symmetric`); the composed path applies them with [`Var::gather_tokens`],
 //! the fused path with K4.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::{Device, FloatElem};

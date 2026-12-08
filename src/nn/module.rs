@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::FloatElem;
 use crate::error::{Error, Result};

@@ -8,7 +8,7 @@
 //! `max_device_bytes` is compared with the estimate through
 //! [`Ms2MemoryEstimate::check_limit`] before allocation.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::{Device, FloatElem, memory_snapshot, reserved_bytes, supports_dtype};
 use crate::error::{Error, Result};

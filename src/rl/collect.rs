@@ -22,7 +22,7 @@
 //! * the **termination flag** of the last step, so the first observation of the new
 //!   window is correctly marked as beginning an episode, or correctly not.
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::autograd::Var;
 use crate::backend::{Device, FloatElem};
@@ -262,11 +262,24 @@ impl<'a, R: Runtime, E: FloatElem> Collector<'a, R, E> {
     ) -> Result<CollectReport<R, E>> {
         self.update_episode_returns()?;
         let bootstrap = self.bootstrap()?;
-        // Collection reads nothing back, so without this a window whose kernels
-        // failed to launch would only be noticed at the next read — after a
-        // batch, and possibly an update, had been built from its zeros. A flush,
-        // not a read: the footprint tests' read count is unchanged.
-        crate::backend::check_launches(&self.device)?;
+        // Check the window’s outputs without downloading it.
+        let buffers = [
+            &bootstrap.handle,
+            &self.buffer.observations().handle,
+            &self.buffer.actions().handle,
+            &self.buffer.log_probs().handle,
+            &self.buffer.values().handle,
+            &self.buffer.rewards().handle,
+            &self.buffer.dones().handle,
+            &self.episode_return_sum.handle,
+            &self.episode_return_count.handle,
+        ];
+        crate::backend::check_buffers(
+            &self.device,
+            buffers
+                .into_iter()
+                .chain(self.buffer.action_mask().map(|mask| &mask.handle)),
+        )?;
         Ok(CollectReport {
             bootstrap,
             initial,

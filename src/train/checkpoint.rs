@@ -61,7 +61,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use cubecl::prelude::Runtime;
+use cubecl_runtime::runtime::Runtime;
 
 use crate::backend::FloatElem;
 use crate::error::{Error, Result};

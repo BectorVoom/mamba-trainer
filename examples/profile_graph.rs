@@ -406,7 +406,7 @@ fn main() -> Result<()> {
     // --- memory ---------------------------------------------------------------
     let in_use = || {
         drain(&device);
-        device.client().memory_usage().ok().map(|u| u.bytes_in_use)
+        mamba3::backend::memory_snapshot(&device).map(|u| u.bytes_in_use)
     };
     let before = in_use();
     reset_peak_alloc();

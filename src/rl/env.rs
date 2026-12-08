@@ -16,6 +16,7 @@
 //! is not vocabulary — it is one specific toy task — so it lives with the
 //! environment it belongs to rather than being filed beside `matmul`.
 
+use cubecl_runtime::runtime::Runtime;
 use cubecl::prelude::*;
 
 use crate::backend::{Device, FloatElem, launch_1d};
@@ -189,8 +190,8 @@ impl<R: Runtime, E: FloatElem, V: VecEnv<R, E> + ?Sized> VecEnv<R, E> for &mut V
 /// observation and a clock reading, so the action at the end of an episode can only
 /// be right if the cue was *carried* there.
 #[cube]
-fn write_observation<F: Float + CubeElement>(
-    obs: &mut Array<F>,
+fn write_observation<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    obs: &mut [F],
     env: usize,
     cue: u32,
     clock: u32,
@@ -218,11 +219,11 @@ fn draw_cue(env: u32, action_dim: usize, seed_lo: u32, seed_hi: u32) -> u32 {
 }
 
 #[cube(launch_unchecked)]
-fn recall_reset_kernel<F: Float + CubeElement>(
-    cues: &mut Array<u32>,
-    clocks: &mut Array<u32>,
-    obs: &mut Array<F>,
-    expert: &mut Array<u32>,
+fn recall_reset_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    cues: &mut [u32],
+    clocks: &mut [u32],
+    obs: &mut [F],
+    expert: &mut [u32],
     action_dim: usize,
     obs_dim: usize,
     inv_horizon: F,
@@ -247,14 +248,14 @@ fn recall_reset_kernel<F: Float + CubeElement>(
 }
 
 #[cube(launch_unchecked)]
-fn recall_step_kernel<F: Float + CubeElement>(
-    actions: &Array<u32>,
-    cues: &mut Array<u32>,
-    clocks: &mut Array<u32>,
-    obs: &mut Array<F>,
-    reward: &mut Array<F>,
-    done: &mut Array<F>,
-    expert: &mut Array<u32>,
+fn recall_step_kernel<F: Float + CubeElement + LaunchArg<RuntimeArg = F>>(
+    actions: &[u32],
+    cues: &mut [u32],
+    clocks: &mut [u32],
+    obs: &mut [F],
+    reward: &mut [F],
+    done: &mut [F],
+    expert: &mut [u32],
     action_dim: usize,
     obs_dim: usize,
     horizon: u32,
@@ -411,7 +412,7 @@ impl<R: Runtime, E: FloatElem> VecEnv<R, E> for RecallEnv<R, E> {
         self.started = true;
         let (count, dim) = launch_1d(self.device.client(), self.envs, obs_dim);
         unsafe {
-            recall_reset_kernel::launch_unchecked::<E, R>(
+            recall_reset_kernel::launch_unchecked::<E>(
                 self.device.client(),
                 count,
                 dim,
@@ -447,7 +448,7 @@ impl<R: Runtime, E: FloatElem> VecEnv<R, E> for RecallEnv<R, E> {
         let seed = self.next_seed();
         let (count, dim) = launch_1d(self.device.client(), self.envs, obs_dim);
         unsafe {
-            recall_step_kernel::launch_unchecked::<E, R>(
+            recall_step_kernel::launch_unchecked::<E>(
                 self.device.client(),
                 count,
                 dim,

@@ -1,11 +1,6 @@
 //! A kernel the device cannot compile is an error, never a buffer of zeros.
 //!
-//! CubeCL launches return nothing, and on wgpu a shader the validator rejects is
-//! simply not dispatched: its output keeps whatever the allocation held. Before
-//! `backend::check_launches` existed, that is how masking was silently ignored on
-//! WGSL and how every continuous distribution returned zeros there. These tests
-//! pin the contract with a kernel that is invalid on WGSL by construction — it
-//! writes an infinite float literal — and valid on runtimes that accept one.
+//! CubeCL reports a failed kernel when its output is read or synchronized.
 
 #![cfg(feature = "backend")]
 
@@ -20,7 +15,7 @@ type R = Auto;
 /// Writes a non-finite literal, which WGSL cannot spell (`f32(inf)` is not a
 /// WGSL expression) and every other runtime here compiles.
 #[cube(launch_unchecked)]
-fn infinity_literal_kernel(out: &mut Array<f32>) {
+fn infinity_literal_kernel(out: &mut [f32]) {
     if ABSOLUTE_POS < out.len() {
         out[ABSOLUTE_POS] = f32::INFINITY;
     }
@@ -29,7 +24,7 @@ fn infinity_literal_kernel(out: &mut Array<f32>) {
 fn launch_invalid(device: &Device<R>, n: usize) -> Tensor<R, f32> {
     let out = Tensor::<R, f32>::zeros(vec![n], device);
     unsafe {
-        infinity_literal_kernel::launch_unchecked::<R>(
+        infinity_literal_kernel::launch_unchecked(
             device.client(),
             CubeCount::Static(n as u32, 1, 1),
             CubeDim::new_1d(1),
@@ -102,7 +97,7 @@ fn the_infallible_read_panics_instead_of_returning_zeros() {
 }
 
 #[test]
-fn synchronisation_reports_the_failure_rather_than_discarding_it() {
+fn synchronisation_checks_the_output_buffer() {
     let device = Device::<R>::default();
     if !rejects_non_finite_literals(&device) {
         println!(
@@ -111,14 +106,13 @@ fn synchronisation_reports_the_failure_rather_than_discarding_it() {
         );
         return;
     }
-    let _out = launch_invalid(&device, 4);
-    let err = device
+    let out = launch_invalid(&device, 4);
+    check_launches(&device).expect("the stream can still submit work");
+    let err = out
         .try_synchronize()
-        .expect_err("a sync after a failed launch must fail");
+        .expect_err("synchronizing the failed output must report its error");
     assert!(err.to_string().contains("infinity_literal_kernel"), "{err}");
 
-    let _out = launch_invalid(&device, 4);
-    let err = check_launches(&device).expect_err("the explicit check must fail too");
-    assert!(err.to_string().contains("infinity_literal_kernel"), "{err}");
-    check_launches(&device).expect("and pass once the failure has been reported");
+    let fine = Tensor::<R, f32>::from_f32(&[1.0, 2.0], vec![2], &device).unwrap();
+    fine.try_synchronize().expect("an unrelated output is valid");
 }

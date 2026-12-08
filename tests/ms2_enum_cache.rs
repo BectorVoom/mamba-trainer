@@ -4186,7 +4186,7 @@ fn f9_evidence_trainer(
 }
 
 /// Bit-exact weights snapshot through the public state dict.
-fn f9_weights_json<R2: cubecl::prelude::Runtime, E2: mamba3::backend::FloatElem>(
+fn f9_weights_json<R2: mamba3::backends::Runtime, E2: mamba3::backend::FloatElem>(
     trainer: &Ms2Trainer<R2, E2>,
 ) -> String
 where
