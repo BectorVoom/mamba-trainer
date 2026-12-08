@@ -1280,6 +1280,7 @@ fn diverse_guided_and_prefix_resampling_preserve_roots_and_validity() {
         width: 6,
         max_tokens: 40,
         diverse_groups: 3,
+        diverse_floor: 0,
         fp_weights: Some(&fp_w),
         prefixes: &[],
         gumbel_temp: 0.0,
@@ -1323,6 +1324,7 @@ fn diverse_guided_and_prefix_resampling_preserve_roots_and_validity() {
         width: 4,
         max_tokens: 40,
         diverse_groups: 0,
+        diverse_floor: 0,
         fp_weights: Some(&fp_w),
         prefixes: &prefixes,
         gumbel_temp: 0.15,
@@ -1413,13 +1415,14 @@ fn diverse_guided_and_prefix_resampling_preserve_roots_and_validity() {
         width: 265,
         max_tokens: 40,
         diverse_groups: 0,
+        diverse_floor: 0,
         fp_weights: Some(&fp_w),
         prefixes: &many_prefs,
         gumbel_temp: 0.5,
         seed: 999,
     };
     let mut many_hist: Vec<Vec<u32>> = vec![Vec::new()];
-    let many_out = beam_search_guided(&vocab, &many_cfg, n_out, first, |parents, tokens, _| {
+    let many_out = beam_search_guided(&vocab, &many_cfg, n_out, first.clone(), |parents, tokens, _| {
         let mut next_h = Vec::with_capacity(tokens.len());
         let mut out = Vec::with_capacity(tokens.len() * n_out);
         for (&p, &t) in parents.iter().zip(tokens) {
@@ -1433,6 +1436,69 @@ fn diverse_guided_and_prefix_resampling_preserve_roots_and_validity() {
     })
     .unwrap();
     assert!(!many_out.finished.is_empty());
+
+    // 5. Floor-Protected Global-Overflow (`FPGO`, `diverse_floor = 1`):
+    //    Protects all `3` distinct root motifs against fan-out collapse (`fpgo_roots.len() == 3`),
+    //    while granting the dominant `+25.0`-boosted root `allowed[0]` strictly more trajectories
+    //    than legacy equal-quota `diverse_floor = 0` (`width = 9, diverse_groups = 3` -> equal quota 3 vs FPGO up to 7!).
+    let leg9_cfg = GuidedBeamGroup {
+        budget: &budget,
+        width: 9,
+        max_tokens: 40,
+        diverse_groups: 3,
+        diverse_floor: 0,
+        fp_weights: None,
+        prefixes: &[],
+        gumbel_temp: 0.0,
+        seed: 77,
+    };
+    let mut leg9_hist: Vec<Vec<u32>> = vec![Vec::new()];
+    let leg9_out = beam_search_guided(&vocab, &leg9_cfg, n_out, first.clone(), |parents, tokens, _| {
+        let mut next_h = Vec::with_capacity(tokens.len());
+        let mut out = Vec::with_capacity(tokens.len() * n_out);
+        for (&p, &t) in parents.iter().zip(tokens) {
+            let mut h = leg9_hist[p as usize].clone();
+            h.push(t);
+            out.extend_from_slice(&fake_logits(77, &h, n_out));
+            next_h.push(h);
+        }
+        leg9_hist = next_h;
+        Ok(out)
+    })
+    .unwrap();
+
+    let fpgo9_cfg = GuidedBeamGroup {
+        diverse_floor: 1,
+        ..leg9_cfg
+    };
+    let mut fpgo9_hist: Vec<Vec<u32>> = vec![Vec::new()];
+    let fpgo9_out = beam_search_guided(&vocab, &fpgo9_cfg, n_out, first, |parents, tokens, _| {
+        let mut next_h = Vec::with_capacity(tokens.len());
+        let mut out = Vec::with_capacity(tokens.len() * n_out);
+        for (&p, &t) in parents.iter().zip(tokens) {
+            let mut h = fpgo9_hist[p as usize].clone();
+            h.push(t);
+            out.extend_from_slice(&fake_logits(77, &h, n_out));
+            next_h.push(h);
+        }
+        fpgo9_hist = next_h;
+        Ok(out)
+    })
+    .unwrap();
+
+    let fpgo_roots: std::collections::BTreeSet<u32> =
+        fpgo9_out.finished.iter().filter_map(|(t, _)| t.first().copied()).collect();
+    assert_eq!(fpgo_roots.len(), 3, "FPGO must preserve all 3 protected root families");
+    let dom_root = allowed[0];
+    let leg_dom_cnt = leg9_out.finished.iter().filter(|(t, _)| t.first() == Some(&dom_root)).count();
+    let fpgo_dom_cnt = fpgo9_out.finished.iter().filter(|(t, _)| t.first() == Some(&dom_root)).count();
+    assert!(
+        fpgo_dom_cnt > leg_dom_cnt,
+        "FPGO must unstarve dominant root family: fpgo={fpgo_dom_cnt} vs legacy={leg_dom_cnt}"
+    );
+    for (toks, _) in &fpgo9_out.finished {
+        assert!(MotifMachine::run(&vocab, Some(&budget), toks).is_ok());
+    }
 }
 
 #[test]

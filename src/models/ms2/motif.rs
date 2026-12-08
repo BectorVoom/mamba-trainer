@@ -2064,6 +2064,11 @@ pub struct GuidedBeamGroup<'a> {
     pub max_tokens: usize,
     /// Number of distinct root-motif subgroups protected from fan-out collapse (`0` = single global heap).
     pub diverse_groups: usize,
+    /// Minimum per-root survival floor for the top `diverse_groups` root motifs (`0` = legacy equal
+    /// quota `ceil(width / n_grp)`; `> 0` = Floor-Protected Global-Overflow `FPGO`, launching up to
+    /// `width` distinct roots at step 0, reserving `diverse_floor` slots per protected root `fam < G`,
+    /// and allocating all remaining `width - used` slots globally from `overflow`).
+    pub diverse_floor: usize,
     /// Optional per-bit potential weights (already scaled by `fp_guide_alpha`) for telescoping motif guidance.
     pub fp_weights: Option<&'a [f32]>,
     /// Optional verified macro-prefixes for Round-2 prefix-resampling SMC (`Pilot-SMC`).
@@ -2313,10 +2318,16 @@ fn beam_step_guided(
     };
     let prefixes_active = per_group_heaps.keys().any(|p| p.pref_idx.is_some());
 
-    // Step 0 without active prefixes and with `diverse_groups > 0`: pick up to `G` distinct root motifs,
-    // assigning each root motif its own protected `fam = 0..G_actual-1`.
+    // Step 0 without active prefixes and with `diverse_groups > 0`:
+    //   - `diverse_floor == 0` (legacy): pick up to `G = diverse_groups.min(width)` distinct root motifs.
+    //   - `diverse_floor > 0` (`FPGO`): pick up to `width` distinct root motifs (zero idle rows at step 1!),
+    //     assigning `fam = 0..R_0-1` so `fam < G` receive the protected floor and `fam >= G` compete via overflow.
     if step == 0 && !prefixes_active && group.diverse_groups > 0 {
-        let cap_roots = group.diverse_groups.min(width);
+        let cap_roots = if group.diverse_floor > 0 {
+            width.min(usize::from(u16::MAX))
+        } else {
+            group.diverse_groups.min(width).min(usize::from(u16::MAX))
+        };
         let mut next = Vec::with_capacity(cap_roots);
         let mut parents = Vec::with_capacity(cap_roots);
         let mut fed = Vec::with_capacity(cap_roots);
@@ -2508,6 +2519,44 @@ fn beam_step_guided(
                 while let Some(c) = fam_overflow.pop() {
                     overflow.push(c);
                 }
+            }
+        }
+    } else if group.diverse_floor > 0 && group.diverse_groups > 0 {
+        // Floor-Protected Global-Overflow (`FPGO`, formally verified in `FloorProtectedBeam.lean`):
+        // Pass 1 grants `diverse_floor` survival slot(s) ONLY to protected root families `fam < diverse_groups`;
+        // all remaining continuations across ALL families flow into global `overflow` (Pass 2 below).
+        for pid in active_pids {
+            let mut heap = per_group_heaps.remove(&pid).unwrap();
+            let quota = if usize::from(pid.fam) < group.diverse_groups {
+                group.diverse_floor
+            } else {
+                0
+            };
+            let mut kept_here = 0usize;
+            while kept_here < quota && next.len() < width {
+                let Some(cand) = heap.pop() else { break };
+                if !cand.guided_score.is_finite() || !cand.raw_log_prob.is_finite() {
+                    continue;
+                }
+                let (machine, tokens, _, _, _) = &live[cand.row];
+                let mut m = machine.clone();
+                m.apply(vocab, Some(budget), cand.token)?;
+                if m.dead_with(vocab, budget) {
+                    continue;
+                }
+                let mut toks = tokens.clone();
+                toks.push(cand.token);
+                if m.done() {
+                    finished.push((toks, cand.raw_log_prob));
+                    continue;
+                }
+                next.push((m, toks, cand.raw_log_prob, cand.guided_score, pid));
+                parents.push(cand.row as u32);
+                fed.push(cand.token);
+                kept_here += 1;
+            }
+            while let Some(c) = heap.pop() {
+                overflow.push(c);
             }
         }
     } else {
