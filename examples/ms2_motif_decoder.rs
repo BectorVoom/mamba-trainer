@@ -58,6 +58,10 @@
 //! * `--eval-every` [1000], `--eval-subset` [300], `--eval-offset` [300]:
 //!   teacher-forced NLL per molecule on validation molecules, with
 //!   `--fp-eval exact|predicted|removed|channel` [exact].
+//!   With `--steps 0`, `--nll-out FILE` writes one JSON line per evaluated
+//!   row (its NLL with the evaluation fingerprint and with the fingerprint
+//!   removed, and the per-token masked log-probabilities of both), with no
+//!   limit on the number of rows.
 //! * `--load FILE`, `--save FILE`, `--save-every` [1000]. With `--save` the
 //!   run also writes `FILE.state` (weights, optimizer state, step, best
 //!   validation loss) at every save; `--resume` continues from it with the
@@ -205,13 +209,16 @@ struct Args {
     proposal_prefixes: Option<PathBuf>,
     diverse_groups: usize,
     diverse_floor: usize,
+    diverse_depth2: usize,
     fp_guide_alpha: f64,
     guide_predictions: Vec<PathBuf>,
     multi_prefixes: Option<PathBuf>,
     gumbel_temp: f64,
     hybrid: bool,
     lookahead: bool,
+    physical_closure: bool,
     out: Option<PathBuf>,
+    nll_out: Option<PathBuf>,
 }
 
 fn usage(message: &str) -> ! {
@@ -293,13 +300,16 @@ fn parse_args() -> Args {
         proposal_prefixes: None,
         diverse_groups: 0,
         diverse_floor: 0,
+        diverse_depth2: 0,
         fp_guide_alpha: 0.0,
         guide_predictions: Vec::new(),
         multi_prefixes: None,
         gumbel_temp: 0.0,
         hybrid: false,
         lookahead: false,
+        physical_closure: false,
         out: None,
+        nll_out: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -398,13 +408,16 @@ fn parse_args() -> Args {
             "--proposal-prefixes" => a.proposal_prefixes = Some(value().into()),
             "--diverse-groups" => a.diverse_groups = num(&flag, value()),
             "--diverse-floor" => a.diverse_floor = num(&flag, value()),
+            "--diverse-depth2" => a.diverse_depth2 = num(&flag, value()),
             "--fp-guide-alpha" => a.fp_guide_alpha = num(&flag, value()),
             "--guide-predictions" => a.guide_predictions.push(value().into()),
             "--multi-prefixes" => a.multi_prefixes = Some(value().into()),
             "--gumbel-temp" => a.gumbel_temp = num(&flag, value()),
             "--hybrid" => a.hybrid = true,
             "--lookahead" => a.lookahead = true,
+            "--physical-closure" => a.physical_closure = true,
             "--out" => a.out = Some(value().into()),
+            "--nll-out" => a.nll_out = Some(value().into()),
             other => usage(&format!("unknown argument {other:?}")),
         }
     }
@@ -1665,6 +1678,10 @@ fn main() -> Result<()> {
     if args.lookahead {
         vocab.lookahead = true;
     }
+    vocab.physical_closure = args.physical_closure;
+    if args.diverse_depth2 > 0 {
+        vocab.diverse_depth2 = args.diverse_depth2;
+    }
     let vocab = vocab;
     let layout = Layout::from_vocab(&vocab);
     eprintln!(
@@ -2395,12 +2412,14 @@ fn main() -> Result<()> {
         per_molecule_nlls_removed,
         per_molecule_nlls_removed_masked,
     ): (Option<Vec<f64>>, Option<Vec<f64>>, Option<Vec<f64>>, Option<Vec<f64>>) =
-        if args.steps == 0 && !eval_rows.is_empty() && eval_rows.len() <= 2048 {
+        if args.steps == 0 && !eval_rows.is_empty() && (eval_rows.len() <= 2048 || args.nll_out.is_some()) {
             task.set_training(false);
             let _guard = mamba3::autograd::no_grad();
-            let compute_row_nlls = |use_removed_fp: bool| -> Result<(Vec<f64>, Vec<f64>)> {
+            let compute_row_nlls = |use_removed_fp: bool| -> Result<(Vec<f64>, Vec<f64>, Vec<Vec<f32>>)> {
                 let mut row_nlls = Vec::with_capacity(eval_rows.len());
                 let mut row_nlls_masked = Vec::with_capacity(eval_rows.len());
+                // Per-token masked log-probabilities, kept only for `--nll-out`.
+                let mut row_token_lps: Vec<Vec<f32>> = Vec::with_capacity(eval_rows.len());
                 let mut allowed_buf = Vec::new();
                 for chunk in eval_rows.chunks(args.batch.max(1)) {
                     let items: Vec<Item> = chunk
@@ -2456,6 +2475,7 @@ fn main() -> Result<()> {
                             for r in 0..b {
                                 let mut nll = 0.0f64;
                                 let mut nll_m = 0.0f64;
+                                let mut token_lps: Vec<f32> = Vec::new();
                                 let mut mach = MotifMachine::new();
                                 let formula = &formulas[r];
                                 for t in 0..width {
@@ -2495,10 +2515,14 @@ fn main() -> Result<()> {
                                             .sum::<f64>()
                                             .ln();
                                     nll_m += lse_m - (row_logits[tgt as usize] as f64);
+                                    if args.nll_out.is_some() {
+                                        token_lps.push(((row_logits[tgt as usize] as f64) - lse_m) as f32);
+                                    }
                                     let _ = mach.apply(&vocab, Some(formula), tgt);
                                 }
                                 row_nlls.push(nll);
                                 row_nlls_masked.push(nll_m);
+                                row_token_lps.push(token_lps);
                             }
                         }
                         _ => {
@@ -2508,15 +2532,40 @@ fn main() -> Result<()> {
                                 let v = f64::from(task.loss(&single_b)?.to_f32()[0]) * cnt as f64;
                                 row_nlls.push(v);
                                 row_nlls_masked.push(v);
+                                row_token_lps.push(Vec::new());
                             }
                         }
                     }
                 }
-                Ok((row_nlls, row_nlls_masked))
+                Ok((row_nlls, row_nlls_masked, row_token_lps))
             };
-            let (u_c, m_c) = compute_row_nlls(false)?;
-            let (u_r, m_r) = compute_row_nlls(true)?;
-            (Some(u_c), Some(m_c), Some(u_r), Some(m_r))
+            let (u_c, m_c, t_c) = compute_row_nlls(false)?;
+            let (u_r, m_r, t_r) = compute_row_nlls(true)?;
+            if let Some(path) = &args.nll_out {
+                // One JSON line per evaluated row, in `eval_rows` order: the
+                // per-molecule NLLs with the evaluation fingerprint and with the
+                // fingerprint removed, and the per-token masked log-probabilities.
+                let mut stream = std::io::BufWriter::new(std::fs::File::create(path)?);
+                for (i, row) in eval_rows.iter().enumerate() {
+                    let line = json!({
+                        "row": i,
+                        "index": row.index,
+                        "key": row.key,
+                        "nll": u_c[i],
+                        "nll_masked": m_c[i],
+                        "nll_removed": u_r[i],
+                        "nll_removed_masked": m_r[i],
+                        "token_lp_masked": t_c[i],
+                        "token_lp_removed_masked": t_r[i],
+                    });
+                    writeln!(stream, "{line}")?;
+                }
+                stream.flush()?;
+                eprintln!("wrote {} per-row NLL lines to {}", eval_rows.len(), path.display());
+                (None, None, None, None)
+            } else {
+                (Some(u_c), Some(m_c), Some(u_r), Some(m_r))
+            }
         } else {
             (None, None, None, None)
         };

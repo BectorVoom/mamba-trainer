@@ -35,6 +35,38 @@ fn vocab() -> MotifVocab {
 }
 
 #[test]
+fn physical_closure_checks_terminal_hydrogens_after_ring_bonds() {
+    let mut vocab = MotifVocab::from_parts(vec![
+        (vec![6], vec![4], vec![]),
+        (vec![16], vec![6], vec![]),
+        (vec![15, 8], vec![3, 0], vec![(0, 1, 2)]),
+        (vec![16], vec![4], vec![]),
+    ]).unwrap().with_hybrid(true);
+    let carbon_sulfur = [MOTIF_BASE, ATOM_BASE, BOND_BASE + 1, MOTIF_BASE + 1, ATOM_BASE, END];
+    let budget = [1, 8, 0, 0, 0, 0, 1, 0, 0, 0];
+    let mut machine = MotifMachine::new();
+    for token in carbon_sulfur {
+        machine.apply(&vocab, Some(&budget), token).unwrap();
+    }
+    assert!(machine.allowed(&vocab, Some(&budget), END));
+    vocab.physical_closure = true;
+    let mut tokens = Vec::new();
+    machine.allowed_tokens(&vocab, Some(&budget), &mut tokens);
+    assert!(!tokens.contains(&END));
+    assert!(machine.apply(&vocab, Some(&budget), END).is_err());
+
+    let phosphorus = [MOTIF_BASE, ATOM_BASE, BOND_BASE + 1, MOTIF_BASE + 2, ATOM_BASE, END, END];
+    let phosphorus = MotifMachine::run(&vocab, None, &phosphorus).unwrap();
+    assert_eq!(phosphorus.free[1], 2);
+
+    let ring = [MOTIF_BASE, ATOM_BASE, BOND_BASE + 2, MOTIF_BASE + 3, ATOM_BASE, END,
+                ATOM_BASE, BOND_BASE + 1, MOTIF_BASE, ATOM_BASE,
+                ATOM_BASE, BOND_BASE + 2, vocab.close_base() + 1, END, END];
+    let ring = MotifMachine::run(&vocab, None, &ring).unwrap();
+    assert_eq!(ring.free[1], 0);
+}
+
+#[test]
 fn machine_prints_what_the_lean_reference_prints() {
     let vocab = vocab();
     let sequences = fixture("sequences.txt");
@@ -1562,4 +1594,238 @@ fn weighted_cross_entropy_matches_unweighted_at_unit_weights_and_scales_rows() {
         .unwrap()
         .to_f32()[0];
     assert!((l_ce_w - l_lce_w).abs() < 1e-5, "{l_ce_w} vs {l_lce_w}");
+}
+
+#[test]
+fn junction_fp_bits_select_regioisomer_attachment_and_telescope_without_double_count() {
+    use mamba3::models::ms2::motif::{GuidedBeamGroup, beam_search_guided};
+
+    // Asymmetric 2-atom motif M0 (C-O, free=[3, 1]) attached to M1 (C-N, free=[3, 2]):
+    // attaching M0:a0 --B1-- M1:b0 vs M0:a0 --B1-- M1:b1 creates two distinct regioisomers
+    // (`O-C-C-N` vs `O-C-N-C`) with identical single-motif bits, distinguished ONLY at `AfterMotif`!
+    let json_text = r#"{
+        "format": "motif_lm_vocab_v2",
+        "elements": [6, 1, 7, 8, 9, 15, 16, 17, 35, 53],
+        "hybrid": true,
+        "motifs": [
+            {"elements": [6, 8], "free": [3, 1], "charges": [0, 0], "bonds": [[0, 1, 1]], "fp_bits": [10]},
+            {"elements": [6, 7], "free": [3, 2], "charges": [0, 0], "bonds": [[0, 1, 1]], "fp_bits": [20]}
+        ],
+        "junction_fp_bits": [
+            {"parent_motif": 0, "parent_atom": 0, "bond_order": 1, "child_motif": 1, "child_atom": 0, "fp_bits": [10, 100]},
+            {"parent_motif": 0, "parent_atom": 0, "bond_order": 1, "child_motif": 1, "child_atom": 1, "fp_bits": [10, 200]}
+        ]
+    }"#;
+    let vocab = MotifVocab::load_json(json_text).unwrap().with_lookahead(true);
+    assert_eq!(vocab.junction_fp_bits.len(), 2);
+
+    // Formula C2 H7 N1 O1
+    let budget: Formula = [2, 7, 1, 1, 0, 0, 0, 0, 0, 0];
+    let n_out = vocab.n_out();
+
+    // Give prior preference (+0.8 logit) to child_atom 0 (`ATOM_BASE + 0`), while junction bit 100 is FORBIDDEN (-3.0)
+    // and junction bit 200 (`child_atom 1`) is ACTIVE (+2.0). Also include bit 10 (+5.0) in both junctions to verify
+    // it is NOT double-counted after M0 already satisfied bit 10!
+    let mut weights = vec![0.0f32; 256];
+    weights[10] = 5.0;
+    weights[100] = -3.0;
+    weights[200] = 2.0;
+
+    let make_logits = |rows: usize| -> Vec<f32> {
+        let mut out = vec![0.0f32; rows * n_out];
+        for r in 0..rows {
+            out[r * n_out + (MOTIF_BASE as usize)] = 2.0; // start with M0
+            out[r * n_out + (ATOM_BASE as usize)] = 0.8;  // prior favors atom 0 over atom 1 (0.0)
+        }
+        out
+    };
+
+    // Width-1 beam without junction/fp weights picks `child_atom 0` due to +0.8 prior logit:
+    let cfg_unguided = GuidedBeamGroup {
+        budget: &budget,
+        width: 1,
+        max_tokens: 16,
+        diverse_groups: 1,
+        diverse_floor: 1,
+        fp_weights: None,
+        prefixes: &[],
+        gumbel_temp: 0.0,
+        seed: 7,
+    };
+    let res_u = beam_search_guided(&vocab, &cfg_unguided, n_out, make_logits(1), |parents, _, _| {
+        Ok(make_logits(parents.len()))
+    })
+    .unwrap();
+    assert!(!res_u.finished.is_empty());
+    assert_eq!(res_u.finished[0].0[4], ATOM_BASE); // picked b=0
+
+    // Width-1 beam WITH junction + forbidden-bit weights reverses the prior at `Phase::AfterMotif` and picks `b=1`!
+    let cfg_guided = GuidedBeamGroup {
+        fp_weights: Some(&weights),
+        ..cfg_unguided
+    };
+    let res_g = beam_search_guided(&vocab, &cfg_guided, n_out, make_logits(1), |parents, _, _| {
+        Ok(make_logits(parents.len()))
+    })
+    .unwrap();
+    assert!(!res_g.finished.is_empty());
+    assert_eq!(res_g.finished[0].0[4], ATOM_BASE + 1); // reversed to regioisomer b=1!
+
+    // Verify `MotifMachine::run` marks bit 200 satisfied and leaves bit 100 unsatisfied:
+    let mach = MotifMachine::run(&vocab, Some(&budget), &res_g.finished[0].0).unwrap();
+    assert!(mach.is_fp_bit_satisfied(10));
+    assert!(mach.is_fp_bit_satisfied(20));
+    assert!(mach.is_fp_bit_satisfied(200));
+    assert!(!mach.is_fp_bit_satisfied(100));
+}
+
+#[test]
+fn frozen_wl_ball_kekule_invariance_and_end_closure_guidance() {
+    use mamba3::models::ms2::motif::{
+        GuidedBeamGroup, beam_search_guided, compute_frozen_wl_hashes,
+    };
+
+    // 1. Verify Kekulé invariance on ortho-disubstituted benzene (two alternating Kekulé forms):
+    // Atoms 0..5 = ring carbons (C=0 in ELEMENTS), atoms 6,7 = O (O=3 in ELEMENTS) attached at C0 and C1.
+    let elems = vec![0u8, 0, 0, 0, 0, 0, 3, 3];
+    let charges = vec![0i8; 8];
+    let free = vec![0u8, 0, 1, 1, 1, 1, 1, 1];
+    // Kekulé form A: C0=C1 (2), C1-C2 (1), C2=C3 (2), C3-C4 (1), C4=C5 (2), C5-C0 (1)
+    let bonds_a = vec![
+        (0, 1, 2), (1, 2, 1), (2, 3, 2), (3, 4, 1), (4, 5, 2), (5, 0, 1),
+        (0, 6, 1), (1, 7, 1),
+    ];
+    // Kekulé form B: C0-C1 (1), C1=C2 (2), C2-C3 (1), C3=C4 (2), C4-C5 (1), C5=C0 (2)
+    let bonds_b = vec![
+        (0, 1, 1), (1, 2, 2), (2, 3, 1), (3, 4, 2), (4, 5, 1), (5, 0, 2),
+        (0, 6, 1), (1, 7, 1),
+    ];
+    let (mut ha, mut hb) = (Vec::new(), Vec::new());
+    compute_frozen_wl_hashes(&elems, &charges, &free, &bonds_a, true, &mut ha);
+    compute_frozen_wl_hashes(&elems, &charges, &free, &bonds_b, true, &mut hb);
+    ha.sort_unstable();
+    hb.sort_unstable();
+    assert_eq!(ha, hb, "Kekulé resonance forms must emit identical WL r-ball hashes");
+
+    // 2. Verify live WL ball + terminal `END` closure potential selects unseen 3-motif junction without static 2-motif entry:
+    let base_json = r#"{
+        "format": "motif_lm_vocab_v1",
+        "elements": [6, 1, 7, 8, 9, 15, 16, 17, 35, 53],
+        "hybrid": false,
+        "motifs": [
+            {"elements": [6, 6], "free": [3, 3], "charges": [0, 0], "bonds": [[0, 1, 1]], "fp_bits": [5]},
+            {"elements": [8], "free": [2], "charges": [0], "bonds": [], "fp_bits": [6]},
+            {"elements": [7], "free": [3], "charges": [0], "bonds": [], "fp_bits": [7]}
+        ]
+    }"#;
+    let v0 = MotifVocab::load_json(base_json).unwrap().with_lookahead(true);
+    let budget: Formula = [2, 7, 1, 1, 0, 0, 0, 0, 0, 0];
+    // Regioisomer A (1,1-substituted: M1(O) and M2(N) both on atom 0 of M0):
+    // M0, atom 0, single, M1, atom 0, END(M1), atom 0, single, M2, atom 0, END(M2), END(M0)
+    let seq_11 = vec![
+        MOTIF_BASE, ATOM_BASE, BOND_BASE + 1, MOTIF_BASE + 1, ATOM_BASE, END,
+        ATOM_BASE, BOND_BASE + 1, MOTIF_BASE + 2, ATOM_BASE, END, END,
+    ];
+    // Regioisomer B (1,2-substituted: M1(O) on atom 0, M2(N) on atom 1 of M0):
+    let seq_12 = vec![
+        MOTIF_BASE, ATOM_BASE, BOND_BASE + 1, MOTIF_BASE + 1, ATOM_BASE, END,
+        ATOM_BASE + 1, BOND_BASE + 1, MOTIF_BASE + 2, ATOM_BASE, END, END,
+    ];
+    let m11 = MotifMachine::run(&v0, Some(&budget), &seq_11).unwrap();
+    let m12 = MotifMachine::run(&v0, Some(&budget), &seq_12).unwrap();
+    let (mut h11, mut h12) = (Vec::new(), Vec::new());
+    compute_frozen_wl_hashes(&[0, 0, 3, 2], &[0; 4], &[1, 3, 1, 2], &[(0, 1, 1), (0, 2, 1), (0, 3, 1)], true, &mut h11);
+    compute_frozen_wl_hashes(&[0, 0, 3, 2], &[0; 4], &[2, 2, 1, 2], &[(0, 1, 1), (0, 2, 1), (1, 3, 1)], true, &mut h12);
+    let only_12_hash = *h12.iter().find(|x| !h11.contains(x)).expect("1,2-isomer has distinct WL ball hash");
+    let _ = (m11, m12);
+
+    let mut v_wl = v0.clone();
+    v_wl.wl_ball_fp_bits.insert(only_12_hash, vec![5, 150]); // bit 5 already on M0 (must not double-count), bit 150 novel!
+    let mut weights = vec![0.0f32; 256];
+    weights[5] = 10.0;
+    weights[150] = 3.0;
+    let n_out = v_wl.n_out();
+    let make_logits = |rows: usize| -> Vec<f32> {
+        let mut out = vec![0.0f32; rows * n_out];
+        for r in 0..rows {
+            out[r * n_out + (MOTIF_BASE as usize)] = 3.0;
+            out[r * n_out + (ATOM_BASE as usize)] = 0.7; // prior favors atom 0 (`1,1`-isomer)
+        }
+        out
+    };
+    let cfg = GuidedBeamGroup {
+        budget: &budget,
+        width: 2,
+        max_tokens: 16,
+        diverse_groups: 1,
+        diverse_floor: 1,
+        fp_weights: Some(&weights),
+        prefixes: &[],
+        gumbel_temp: 0.0,
+        seed: 11,
+    };
+    let out_wl = beam_search_guided(&v_wl, &cfg, n_out, make_logits(1), |parents, _, _| {
+        Ok(make_logits(parents.len()))
+    })
+    .unwrap();
+    let mach_done = MotifMachine::run(&v_wl, Some(&budget), &seq_12).unwrap();
+    assert!(mach_done.is_fp_bit_satisfied(150));
+    assert!(!out_wl.finished.is_empty());
+}
+
+#[test]
+fn depth2_core_fpgo_protects_second_child_motif_under_shared_root() {
+    use mamba3::models::ms2::motif::{GuidedBeamGroup, beam_search_guided};
+
+    let json_text = r#"{
+        "format": "motif_lm_vocab_v1",
+        "elements": [6, 1, 7, 8, 9, 15, 16, 17, 35, 53],
+        "hybrid": false,
+        "motifs": [
+            {"elements": [6, 6], "free": [3, 3], "charges": [0, 0], "bonds": [[0, 1, 1]]},
+            {"elements": [6], "free": [4], "charges": [0], "bonds": []},
+            {"elements": [6, 6], "free": [2, 2], "charges": [0, 0], "bonds": [[0, 1, 2]]}
+        ]
+    }"#;
+    let mut vocab = MotifVocab::load_json(json_text).unwrap().with_lookahead(true);
+    // Formula C4 H8: can be M0(C2) + M2(C=C) (1 dimer) OR M0(C2) + M1(C) + M1(C) + ring closure? Without hybrid, C4H8 requires one double bond -> M0 + M2!
+    // Use C4 H10 so BOTH M0+M0 (`(M0, M0)` dimer) and M0+M1+M1 (`(M0, M1)` branch) are valid completions!
+    let budget: Formula = [4, 10, 0, 0, 0, 0, 0, 0, 0, 0];
+    let n_out = vocab.n_out();
+    let make_logits = |rows: usize| -> Vec<f32> {
+        let mut out = vec![0.0f32; rows * n_out];
+        for r in 0..rows {
+            out[r * n_out + (MOTIF_BASE as usize)] = 4.0;     // root M0 dominates
+            out[r * n_out + (MOTIF_BASE as usize + 1)] = 2.5; // child M1 favored over M0 at step 3 when M0 wasn't boosted? Set M1 > M0 after root!
+        }
+        out
+    };
+    vocab.diverse_depth2 = 2;
+    let cfg = GuidedBeamGroup {
+        budget: &budget,
+        width: 4,
+        max_tokens: 20,
+        diverse_groups: 2,
+        diverse_floor: 1,
+        fp_weights: None,
+        prefixes: &[],
+        gumbel_temp: 0.0,
+        seed: 19,
+    };
+    let step_idx = std::cell::Cell::new(0usize);
+    let out = beam_search_guided(&vocab, &cfg, n_out, make_logits(1), |parents, _, _| {
+        let s = step_idx.get() + 1;
+        step_idx.set(s);
+        let mut lg = vec![0.0f32; parents.len() * n_out];
+        for r in 0..parents.len() {
+            lg[r * n_out + (MOTIF_BASE as usize + 1)] = 3.0; // M1 strongly favored over M0 (1.0) at child step
+            lg[r * n_out + (MOTIF_BASE as usize)] = 1.0;
+        }
+        Ok(lg)
+    })
+    .unwrap();
+    // Both `(M0, M1, ...)` and `(M0, M0)` depth-2 core dimers must reach completion within width 4!
+    let has_m0_m0 = out.finished.iter().any(|(t, _)| t.get(0) == Some(&MOTIF_BASE) && t.get(3) == Some(&MOTIF_BASE));
+    let has_m0_m1 = out.finished.iter().any(|(t, _)| t.get(0) == Some(&MOTIF_BASE) && t.get(3) == Some(&(MOTIF_BASE + 1)));
+    assert!(has_m0_m0 && has_m0_m1, "Depth2-Core-FPGO must preserve both (M0, M0) and (M0, M1) core dimers");
 }

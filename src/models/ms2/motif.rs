@@ -102,6 +102,8 @@ pub struct Motif {
     pub free: Vec<u8>,
     /// Formal charge of each atom (0 for neutral atoms; sums to 0 on dipolar motifs).
     pub charges: Vec<i8>,
+    /// Atoms with a limit below their attachment capacity on terminal hydrogens.
+    terminal_h_limits: Vec<(u16, u8)>,
     /// Bonds inside the motif, `(i, j, order)`.
     pub bonds: Vec<(u8, u8, u8)>,
     /// Precomputed intrinsic fingerprint bit indices present in this motif.
@@ -132,12 +134,34 @@ struct RawMotif {
 }
 
 #[derive(Deserialize)]
+struct RawJunctionFpBits {
+    parent_motif: u16,
+    parent_atom: u8,
+    bond_order: u8,
+    child_motif: u16,
+    child_atom: u8,
+    #[serde(default)]
+    fp_bits: Vec<u16>,
+}
+
+#[derive(Deserialize)]
+struct RawWlBallFpBits {
+    hash: u64,
+    #[serde(default)]
+    fp_bits: Vec<u16>,
+}
+
+#[derive(Deserialize)]
 struct RawVocab {
     format: String,
     elements: Vec<u8>,
     #[serde(default)]
     hybrid: bool,
     motifs: Vec<RawMotif>,
+    #[serde(default)]
+    junction_fp_bits: Vec<RawJunctionFpBits>,
+    #[serde(default)]
+    wl_ball_fp_bits: Vec<RawWlBallFpBits>,
 }
 
 /// Precomputed per-element valence, RDBE, and parity bounds of a [`MotifVocab`].
@@ -169,6 +193,16 @@ pub struct MotifVocab {
     pub hybrid: bool,
     /// Whether RDBE & hydrogen-interval lookahead pruning is enforced in the mask and search.
     pub lookahead: bool,
+    /// Require neutral hypervalent atoms to meet their terminal hydrogen limits.
+    pub physical_closure: bool,
+    /// Precomputed attachment-invariant inter-motif junction fingerprint bits
+    /// keyed by `(parent_motif, parent_atom, bond_order, child_motif, child_atom)`.
+    pub junction_fp_bits: std::collections::HashMap<(u16, u8, u8, u16, u8), Vec<u16>>,
+    /// Motif-agnostic Kekulé-invariant Weisfeiler-Lehman `r`-ball (`r in {1, 2, 3}`)
+    /// fingerprint bits evaluated live on valence-frozen subgraphs and terminal `END`.
+    pub wl_ball_fp_bits: std::collections::HashMap<u64, Vec<u16>>,
+    /// Optional depth-2 `(root, first_child)` core-dimer protection multiplicity (`0` or `1` = root-only `FPGO`).
+    pub diverse_depth2: usize,
 }
 
 impl MotifVocab {
@@ -198,6 +232,8 @@ impl MotifVocab {
             )));
         }
         let raw_fp_bits: Vec<Vec<u16>> = raw.motifs.iter().map(|m| m.fp_bits.clone()).collect();
+        let raw_junctions = raw.junction_fp_bits;
+        let raw_wl_balls = raw.wl_ball_fp_bits;
         let mut vocab = Self::from_parts_with_charges(
             raw.motifs
                 .into_iter()
@@ -208,6 +244,23 @@ impl MotifVocab {
             bits.sort_unstable();
             bits.dedup();
             m.fp_bits = bits;
+        }
+        for mut j in raw_junctions {
+            j.fp_bits.sort_unstable();
+            j.fp_bits.dedup();
+            if !j.fp_bits.is_empty() {
+                vocab.junction_fp_bits.insert(
+                    (j.parent_motif, j.parent_atom, j.bond_order, j.child_motif, j.child_atom),
+                    j.fp_bits,
+                );
+            }
+        }
+        for mut wb in raw_wl_balls {
+            wb.fp_bits.sort_unstable();
+            wb.fp_bits.dedup();
+            if !wb.fp_bits.is_empty() {
+                vocab.wl_ball_fp_bits.insert(wb.hash, wb.fp_bits);
+            }
         }
         vocab.hybrid = raw.hybrid;
         Ok(vocab)
@@ -331,12 +384,24 @@ impl MotifVocab {
             if (free_sum & 1) != (expected_parity & 1) {
                 parity_ok = false;
             }
+            let normal_valence = [4, 0, 3, 2, 1, 3, 2, 1, 1, 1];
+            let terminal_h_limits = (0..n)
+                .filter_map(|idx| {
+                    let element = usize::from(elements[idx]);
+                    let limit = if ELEMENTS[element] == 15 { 2 } else { 0 };
+                    (charges[idx] == 0
+                        && u32::from(free[idx]) + deg_order[idx] > normal_valence[element]
+                        && free[idx] > limit)
+                        .then_some((idx as u16, limit))
+                })
+                .collect();
             motifs.push(Motif {
                 free_sum,
                 max_free,
                 elements,
                 free,
                 charges,
+                terminal_h_limits,
                 bonds,
                 fp_bits: Vec::new(),
                 composition,
@@ -376,6 +441,10 @@ impl MotifVocab {
             bounds,
             hybrid: false,
             lookahead: false,
+            physical_closure: false,
+            junction_fp_bits: std::collections::HashMap::new(),
+            wl_ball_fp_bits: std::collections::HashMap::new(),
+            diverse_depth2: 0,
         })
     }
 
@@ -440,6 +509,7 @@ pub struct MotifMachine {
     pub elements: Vec<u8>,
     /// Bond order every atom can still spend.
     pub free: Vec<u8>,
+    terminal_h_limits: Vec<(u16, u8)>,
     /// Formal charge of every atom added so far.
     pub charges: Vec<i8>,
     /// Whether each atom belongs to a motif currently open on `stack`.
@@ -448,6 +518,8 @@ pub struct MotifMachine {
     pub bonds: Vec<(u16, u16, u8)>,
     /// Open motifs as `(first atom, atoms)`, the top last.
     pub stack: Vec<(u16, u16)>,
+    /// Open motif ids parallel to `stack`, enabling exact `(parent_motif, a, o, child_motif, b)` junction lookup.
+    pub motif_stack: Vec<u16>,
     /// Position inside the grammar.
     pub phase: Phase,
     /// Heavy-atom counts so far (the hydrogen entry stays 0).
@@ -619,16 +691,170 @@ impl LookaheadCtx {
     }
 }
 
+#[inline]
+fn splitmix64_wl(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+/// Compute Kekulé-invariant Weisfeiler-Lehman `r`-ball (`r in 1..=3`) 64-bit hashes
+/// over all valence-frozen balls (`free[u] == 0` when `!all_closed`, or all atoms with
+/// `final_h = free[u]` when `all_closed`). Stack-allocated graph traversal.
+pub fn compute_frozen_wl_hashes(
+    elements: &[u8],
+    charges: &[i8],
+    free: &[u8],
+    bonds: &[(u16, u16, u8)],
+    all_closed: bool,
+    out: &mut Vec<u64>,
+) {
+    out.clear();
+    let n = elements.len();
+    if n == 0 || n > MAX_GRAPH_ATOMS {
+        return;
+    }
+    let mut adj_nbr = [[0u8; 8]; MAX_GRAPH_ATOMS];
+    let mut adj_ord = [[0u8; 8]; MAX_GRAPH_ATOMS];
+    let mut deg = [0u8; MAX_GRAPH_ATOMS];
+    let mut has_pi = [false; MAX_GRAPH_ATOMS];
+
+    for &(u16_a, u16_b, ord) in bonds {
+        let u = usize::from(u16_a);
+        let v = usize::from(u16_b);
+        if u >= n || v >= n || u == v {
+            continue;
+        }
+        if ord >= 2 {
+            has_pi[u] = true;
+            has_pi[v] = true;
+        }
+        let du = usize::from(deg[u]);
+        if du < 8 {
+            adj_nbr[u][du] = v as u8;
+            adj_ord[u][du] = ord;
+            deg[u] += 1;
+        }
+        let dv = usize::from(deg[v]);
+        if dv < 8 {
+            adj_nbr[v][dv] = u as u8;
+            adj_ord[v][dv] = ord;
+            deg[v] += 1;
+        }
+    }
+
+    let shares_ring_le6 = |src: usize, dst: usize| -> bool {
+        let mut dist = [255u8; MAX_GRAPH_ATOMS];
+        let mut q = [0u8; MAX_GRAPH_ATOMS];
+        let mut head = 0usize;
+        let mut tail = 0usize;
+        dist[src] = 0;
+        q[tail] = src as u8;
+        tail += 1;
+        while head < tail {
+            let cur = usize::from(q[head]);
+            head += 1;
+            let d_cur = dist[cur];
+            if d_cur >= 5 {
+                continue;
+            }
+            let dc = usize::from(deg[cur]);
+            for k in 0..dc {
+                let nb = usize::from(adj_nbr[cur][k]);
+                if (cur == src && nb == dst) || (cur == dst && nb == src) {
+                    continue;
+                }
+                if nb == dst {
+                    return true;
+                }
+                if dist[nb] == 255 {
+                    dist[nb] = d_cur + 1;
+                    q[tail] = nb as u8;
+                    tail += 1;
+                }
+            }
+        }
+        false
+    };
+
+    let mut froz_prev = [false; MAX_GRAPH_ATOMS];
+    let mut h_prev = [0u64; MAX_GRAPH_ATOMS];
+    for u in 0..n {
+        let is_f = all_closed || free[u] == 0;
+        froz_prev[u] = is_f;
+        if is_f {
+            let final_h = u64::from(free[u]);
+            let c_enc = ((i16::from(charges[u]) + 16).clamp(0, 31)) as u64;
+            let raw0 = u64::from(elements[u])
+                | (c_enc << 8)
+                | (final_h << 16)
+                | (u64::from(deg[u]) << 24);
+            h_prev[u] = splitmix64_wl(raw0);
+        }
+    }
+
+    for r in 1u64..=3u64 {
+        let mut froz_cur = [false; MAX_GRAPH_ATOMS];
+        let mut h_cur = [0u64; MAX_GRAPH_ATOMS];
+        let mut any_frozen = false;
+        for u in 0..n {
+            if !froz_prev[u] {
+                continue;
+            }
+            let du = usize::from(deg[u]);
+            let mut all_nb_froz = true;
+            for k in 0..du {
+                if !froz_prev[usize::from(adj_nbr[u][k])] {
+                    all_nb_froz = false;
+                    break;
+                }
+            }
+            if !all_nb_froz {
+                continue;
+            }
+            froz_cur[u] = true;
+            any_frozen = true;
+            let mut nb_codes = [0u64; 8];
+            for k in 0..du {
+                let v = usize::from(adj_nbr[u][k]);
+                let ord = adj_ord[u][k];
+                // Each later radius is eligible at a subset of the centres
+                // processed at radius 1. Bond classes only depend on the graph.
+                if r == 1 && ord <= 2 && has_pi[u] && has_pi[v] && shares_ring_le6(u, v) {
+                    adj_ord[u][k] = 4;
+                }
+                let bclass = u64::from(adj_ord[u][k]);
+                nb_codes[k] = splitmix64_wl((bclass << 56) ^ (h_prev[v] & 0x00FF_FFFF_FFFF_FFFF));
+            }
+            nb_codes[..du].sort_unstable();
+            let mut acc = splitmix64_wl(h_prev[u] ^ r.wrapping_mul(0x517C_C1B7_2722_0A95));
+            for &code in &nb_codes[..du] {
+                acc = splitmix64_wl(acc ^ code);
+            }
+            h_cur[u] = acc;
+            out.push((r << 62) | (acc & 0x3FFF_FFFF_FFFF_FFFF));
+        }
+        if !any_frozen {
+            break;
+        }
+        froz_prev = froz_cur;
+        h_prev = h_cur;
+    }
+}
+
 impl MotifMachine {
     /// The initial state.
     pub fn new() -> Self {
         Self {
             elements: Vec::new(),
             free: Vec::new(),
+            terminal_h_limits: Vec::new(),
             charges: Vec::new(),
             in_open: Vec::new(),
             bonds: Vec::new(),
             stack: Vec::new(),
+            motif_stack: Vec::new(),
             phase: Phase::Start,
             counts: [0; 10],
             free_sum: 0,
@@ -1023,6 +1249,9 @@ impl MotifMachine {
             }),
             Phase::Body => {
                 if token == END {
+                    if !self.end_respects_hydrogen_limits(vocab) {
+                        return false;
+                    }
                     return match budget {
                         Some(target) if self.stack.len() == 1 => {
                             (0..10).all(|e| e == HYDROGEN || self.counts[e] == target[e])
@@ -1082,6 +1311,14 @@ impl MotifMachine {
         }
     }
 
+    #[inline]
+    fn end_respects_hydrogen_limits(&self, vocab: &MotifVocab) -> bool {
+        // Popped atoms can still receive a ring-closure bond. Check only the terminal END.
+        !vocab.physical_closure
+            || self.stack.len() != 1
+            || self.terminal_h_limits.iter().all(|&(i, limit)| self.free[usize::from(i)] <= limit)
+    }
+
     /// Every token [`allowed`](Self::allowed) accepts, in id order.
     pub fn allowed_tokens(&self, vocab: &MotifVocab, budget: Option<&Formula>, out: &mut Vec<u32>) {
         out.clear();
@@ -1120,7 +1357,7 @@ impl MotifMachine {
                         ctx.allows_pop_frame(vocab, ff)
                     }),
                 };
-                if end_ok {
+                if end_ok && self.end_respects_hydrogen_limits(vocab) {
                     out.push(END);
                 }
                 if let Some(&(start, size)) = self.stack.last() {
@@ -1233,11 +1470,37 @@ impl MotifMachine {
         }
     }
 
-    fn push_motif(&mut self, motif: &Motif) -> u16 {
+    #[inline]
+    fn mark_fp_bits(&mut self, bits: &[u16]) {
+        mark_fp_bits(&mut self.satisfied_fp, bits);
+    }
+
+    fn mark_frozen_wl_bits(&mut self, vocab: &MotifVocab, all_closed: bool) {
+        if vocab.wl_ball_fp_bits.is_empty() {
+            return;
+        }
+        let mut hashes = Vec::with_capacity(64);
+        compute_frozen_wl_hashes(
+            &self.elements,
+            &self.charges,
+            &self.free,
+            &self.bonds,
+            all_closed,
+            &mut hashes,
+        );
+        for h in hashes {
+            if let Some(bits) = vocab.wl_ball_fp_bits.get(&h) {
+                self.mark_fp_bits(bits);
+            }
+        }
+    }
+
+    fn push_motif(&mut self, motif_id: u16, motif: &Motif) -> u16 {
         let start = self.elements.len() as u16;
         self.elements.extend_from_slice(&motif.elements);
         self.free.extend_from_slice(&motif.free);
         self.charges.extend_from_slice(&motif.charges);
+        self.terminal_h_limits.extend(motif.terminal_h_limits.iter().map(|&(i, limit)| (start + i, limit)));
         self.in_open
             .extend(std::iter::repeat_n(true, motif.elements.len()));
         for &(i, j, order) in &motif.bonds {
@@ -1247,18 +1510,12 @@ impl MotifMachine {
         for e in 0..10 {
             self.counts[e] += motif.composition[e];
         }
-        for &bit in &motif.fp_bits {
-            let idx = usize::from(bit);
-            let word = idx >> 6;
-            if word >= self.satisfied_fp.len() {
-                self.satisfied_fp.resize(SATISFIED_FP_WORDS.max(word + 1), 0);
-            }
-            self.satisfied_fp[word] |= 1u64 << (idx & 63);
-        }
+        self.mark_fp_bits(&motif.fp_bits);
         self.free_sum += motif.free_sum;
         self.open_free += motif.free_sum;
         self.motifs += 1;
         self.stack.push((start, motif.elements.len() as u16));
+        self.motif_stack.push(motif_id);
         start
     }
 
@@ -1274,11 +1531,14 @@ impl MotifMachine {
         }
         match self.phase {
             Phase::Start => {
-                self.push_motif(&vocab.motifs[(token - MOTIF_BASE) as usize]);
+                let mid = (token - MOTIF_BASE) as u16;
+                self.push_motif(mid, &vocab.motifs[usize::from(mid)]);
                 self.phase = Phase::Body;
+                self.mark_frozen_wl_bits(vocab, false);
             }
             Phase::Body if token == END => {
                 let (start, size) = self.stack.pop().expect("allowed checked stack");
+                let _ = self.motif_stack.pop();
                 let s = usize::from(start);
                 let e = s + usize::from(size);
                 let mut popped_free = 0u32;
@@ -1292,6 +1552,9 @@ impl MotifMachine {
                 } else {
                     Phase::Body
                 };
+                if self.phase == Phase::Done {
+                    self.mark_frozen_wl_bits(vocab, true);
+                }
             }
             Phase::Body => self.phase = Phase::AfterAtom((token - ATOM_BASE) as u8),
             Phase::AfterAtom(a) => self.phase = Phase::AfterBond(a, (token - BOND_BASE) as u8),
@@ -1310,13 +1573,22 @@ impl MotifMachine {
                 }
                 self.closures += 1;
                 self.phase = Phase::Body;
+                self.mark_frozen_wl_bits(vocab, false);
             }
             Phase::AfterBond(a, o) => self.phase = Phase::AfterMotif(a, o, token - MOTIF_BASE),
             Phase::AfterMotif(a, o, m) => {
                 let b = (token - ATOM_BASE) as u16;
                 let (parent, _) = *self.stack.last().expect("body phases keep a frame");
+                let parent_mid = *self.motif_stack.last().expect("motif_stack matches stack");
                 let source = parent + u16::from(a);
-                let start = self.push_motif(&vocab.motifs[m as usize]);
+                let child_mid = m as u16;
+                let start = self.push_motif(child_mid, &vocab.motifs[m as usize]);
+                if !vocab.junction_fp_bits.is_empty()
+                    && let Ok(b_u8) = u8::try_from(b)
+                    && let Some(jbits) = vocab.junction_fp_bits.get(&(parent_mid, a, o, child_mid, b_u8))
+                {
+                    self.mark_fp_bits(jbits);
+                }
                 let target = start + b;
                 self.bonds.push((source, target, o));
                 self.free[usize::from(source)] -= o;
@@ -1324,6 +1596,7 @@ impl MotifMachine {
                 self.free_sum -= 2 * u32::from(o);
                 self.open_free -= 2 * u32::from(o);
                 self.phase = Phase::Body;
+                self.mark_frozen_wl_bits(vocab, false);
             }
             Phase::Done => unreachable!("nothing is allowed after the end"),
         }
@@ -2140,34 +2413,148 @@ fn gumbel_noise(seed: u64, step: usize, row: usize, token: u32) -> f64 {
     -(-u.clamp(1e-15, 1.0 - 1e-15).ln()).ln()
 }
 
+fn mark_fp_bits(words: &mut Vec<u64>, bits: &[u16]) {
+    for &bit in bits {
+        let idx = usize::from(bit);
+        let word = idx >> 6;
+        if word >= words.len() {
+            words.resize(SATISFIED_FP_WORDS.max(word + 1), 0);
+        }
+        words[word] |= 1u64 << (idx & 63);
+    }
+}
+
+#[inline]
+fn sum_newly_satisfied_fp_weights(
+    old_sat: &[u64],
+    new_sat: &[u64],
+    weights: &[f32],
+) -> f64 {
+    let mut sum = 0.0f64;
+    for (w_idx, &new_word) in new_sat.iter().enumerate() {
+        let old_word = old_sat.get(w_idx).copied().unwrap_or(0);
+        let mut diff = new_word & !old_word;
+        while diff != 0 {
+            let tz = diff.trailing_zeros() as usize;
+            let b = (w_idx << 6) + tz;
+            if b < weights.len() {
+                sum += f64::from(weights[b]);
+            }
+            diff &= diff - 1;
+        }
+    }
+    sum
+}
+
 #[inline]
 fn motif_potential_delta(
     vocab: &MotifVocab,
     machine: &MotifMachine,
+    budget: Option<&Formula>,
     token: u32,
     fp_weights: Option<&[f32]>,
 ) -> f64 {
     let Some(weights) = fp_weights else {
         return 0.0;
     };
-    if !matches!(machine.phase, Phase::Start | Phase::AfterBond(..)) {
-        return 0.0;
-    }
-    let Some(m_idx) = token
-        .checked_sub(MOTIF_BASE)
-        .map(|m| m as usize)
-        .filter(|&m| m < vocab.len())
-    else {
-        return 0.0;
-    };
-    let mut sum = 0.0f64;
-    for &bit in &vocab.motifs[m_idx].fp_bits {
-        let b = usize::from(bit);
-        if b < weights.len() && !machine.is_fp_bit_satisfied(bit) {
-            sum += f64::from(weights[b]);
+    if !vocab.wl_ball_fp_bits.is_empty() {
+        let triggers_wl = match machine.phase {
+            Phase::Start | Phase::AfterMotif(..) => true,
+            Phase::AfterBond(..) => true,
+            Phase::Body => token == END && machine.stack.len() == 1,
+            Phase::AfterAtom(_) | Phase::Done => false,
+        };
+        if !triggers_wl {
+            return 0.0;
         }
+        // Pure motif lookahead step (`AfterBond -> AfterMotif` before child atom `b` is chosen):
+        // `MotifMachine::apply` only sets `Phase::AfterMotif` without pushing atoms yet, so score
+        // `motif.fp_bits` here and let `AfterMotif` score only the remaining newly frozen WL/junction bits
+        // (note: `AfterMotif`'s `push_motif` marks `motif.fp_bits`, so to avoid counting `motif.fp_bits`
+        // twice across `AfterBond` and `AfterMotif`, when `wl_ball_fp_bits` is active we score ALL newly
+        // added motif + junction + frozen-WL bits atomically via exact bitset diff inside `apply`, PLUS
+        // pre-score `motif.fp_bits` at `AfterBond` and subtract pre-scored `motif.fp_bits` at `AfterMotif`).
+        if matches!(machine.phase, Phase::AfterBond(..))
+            && !(vocab.hybrid && token >= vocab.close_base())
+        {
+            let Some(m_idx) = token
+                .checked_sub(MOTIF_BASE)
+                .map(|m| m as usize)
+                .filter(|&m| m < vocab.len())
+            else {
+                return 0.0;
+            };
+            let mut sum = 0.0f64;
+            for &bit in &vocab.motifs[m_idx].fp_bits {
+                let b = usize::from(bit);
+                if b < weights.len() && !machine.is_fp_bit_satisfied(bit) {
+                    sum += f64::from(weights[b]);
+                }
+            }
+            return sum;
+        }
+        let mut next_m = machine.clone();
+        if next_m.apply(vocab, budget, token).is_err() {
+            return 0.0;
+        }
+        let mut credited;
+        let old_sat = if let Phase::AfterMotif(_, _, m) = machine.phase
+            && let Some(motif) = vocab.motifs.get(m as usize)
+        {
+            // The preceding AfterBond step already credited the motif's bits.
+            credited = machine.satisfied_fp.clone();
+            mark_fp_bits(&mut credited, &motif.fp_bits);
+            &credited
+        } else {
+            &machine.satisfied_fp
+        };
+        return sum_newly_satisfied_fp_weights(old_sat, &next_m.satisfied_fp, weights);
     }
-    sum
+    match machine.phase {
+        Phase::Start | Phase::AfterBond(..) => {
+            let Some(m_idx) = token
+                .checked_sub(MOTIF_BASE)
+                .map(|m| m as usize)
+                .filter(|&m| m < vocab.len())
+            else {
+                return 0.0;
+            };
+            let mut sum = 0.0f64;
+            for &bit in &vocab.motifs[m_idx].fp_bits {
+                let b = usize::from(bit);
+                if b < weights.len() && !machine.is_fp_bit_satisfied(bit) {
+                    sum += f64::from(weights[b]);
+                }
+            }
+            sum
+        }
+        Phase::AfterMotif(a, o, m) if !vocab.junction_fp_bits.is_empty() => {
+            let Some(b_u8) = token
+                .checked_sub(ATOM_BASE)
+                .and_then(|x| u8::try_from(x).ok())
+            else {
+                return 0.0;
+            };
+            let Some(&parent_mid) = machine.motif_stack.last() else {
+                return 0.0;
+            };
+            let Some(jbits) = vocab
+                .junction_fp_bits
+                .get(&(parent_mid, a, o, m as u16, b_u8))
+            else {
+                return 0.0;
+            };
+            let mut sum = 0.0f64;
+            for &bit in jbits {
+                let b = usize::from(bit);
+                if b < weights.len() && !machine.is_fp_bit_satisfied(bit) {
+                    sum += f64::from(weights[b]);
+                }
+            }
+            sum
+        }
+        _ => 0.0,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2221,7 +2608,7 @@ fn beam_step_guided(
                     continue;
                 }
                 let mut m = base_mach.clone();
-                let delta_psi = motif_potential_delta(vocab, &m, tok, group.fp_weights);
+                let delta_psi = motif_potential_delta(vocab, &m, Some(budget), tok, group.fp_weights);
                 m.apply(vocab, Some(budget), tok)?;
                 if m.dead_with(vocab, budget) {
                     continue;
@@ -2289,7 +2676,7 @@ fn beam_step_guided(
             }
             let step_lp = f64::from(raw_l) - norm;
             let raw_log_prob = prev_raw + step_lp;
-            let delta_psi = motif_potential_delta(vocab, machine, token, group.fp_weights);
+            let delta_psi = motif_potential_delta(vocab, machine, Some(budget), token, group.fp_weights);
             let guided_score = prev_guided + step_lp + delta_psi;
             let rank_score = if forced_tok.is_none() && group.gumbel_temp > 0.0 {
                 guided_score + group.gumbel_temp * gumbel_noise(group.seed, step, row, token)
@@ -2522,41 +2909,112 @@ fn beam_step_guided(
             }
         }
     } else if group.diverse_floor > 0 && group.diverse_groups > 0 {
-        // Floor-Protected Global-Overflow (`FPGO`, formally verified in `FloorProtectedBeam.lean`):
-        // Pass 1 grants `diverse_floor` survival slot(s) ONLY to protected root families `fam < diverse_groups`;
+        // Floor-Protected Global-Overflow (`FPGO`, formally verified in `FloorProtectedBeam.lean` & `RootCauseRound2Models.lean`):
+        // Pass 1 grants `diverse_floor` survival slot(s) to protected root families `fam < diverse_groups`
+        // (and when `vocab.diverse_depth2 > 1`, splits each protected root at `motifs == 1, AfterBond` into up to
+        // `diverse_depth2` distinct `(root, first_child)` core-dimer sub-lineages `sub = 0..K-1`, each protected by `diverse_floor`);
         // all remaining continuations across ALL families flow into global `overflow` (Pass 2 below).
+        let k_d2 = vocab.diverse_depth2;
         for pid in active_pids {
             let mut heap = per_group_heaps.remove(&pid).unwrap();
-            let quota = if usize::from(pid.fam) < group.diverse_groups {
-                group.diverse_floor
-            } else {
-                0
-            };
-            let mut kept_here = 0usize;
-            while kept_here < quota && next.len() < width {
-                let Some(cand) = heap.pop() else { break };
-                if !cand.guided_score.is_finite() || !cand.raw_log_prob.is_finite() {
-                    continue;
+            let is_prot = usize::from(pid.fam) < group.diverse_groups
+                && (k_d2 <= 1 || usize::from(pid.sub) < k_d2);
+            if !is_prot {
+                while let Some(c) = heap.pop() {
+                    overflow.push(c);
                 }
-                let (machine, tokens, _, _, _) = &live[cand.row];
-                let mut m = machine.clone();
-                m.apply(vocab, Some(budget), cand.token)?;
-                if m.dead_with(vocab, budget) {
-                    continue;
-                }
-                let mut toks = tokens.clone();
-                toks.push(cand.token);
-                if m.done() {
-                    finished.push((toks, cand.raw_log_prob));
-                    continue;
-                }
-                next.push((m, toks, cand.raw_log_prob, cand.guided_score, pid));
-                parents.push(cand.row as u32);
-                fed.push(cand.token);
-                kept_here += 1;
+                continue;
             }
-            while let Some(c) = heap.pop() {
-                overflow.push(c);
+            let can_split_d2 = k_d2 > 1
+                && pid.sub == 0
+                && max_sub_by_fam.get(&pid.fam).copied().unwrap_or(0) == 0;
+            if can_split_d2 {
+                let mut seen_d2_tokens: Vec<u32> = Vec::with_capacity(k_d2);
+                let mut deferred: Vec<GuidedCand> = Vec::new();
+                while seen_d2_tokens.len() < k_d2 && next.len() < width {
+                    let Some(cand) = heap.pop() else { break };
+                    if !cand.guided_score.is_finite() || !cand.raw_log_prob.is_finite() {
+                        continue;
+                    }
+                    let (machine, tokens, _, _, _) = &live[cand.row];
+                    let is_d2_edge = machine.motifs == 1 && matches!(machine.phase, Phase::AfterBond(..));
+                    if !is_d2_edge {
+                        let mut m = machine.clone();
+                        m.apply(vocab, Some(budget), cand.token)?;
+                        if m.dead_with(vocab, budget) {
+                            continue;
+                        }
+                        let mut toks = tokens.clone();
+                        toks.push(cand.token);
+                        if m.done() {
+                            finished.push((toks, cand.raw_log_prob));
+                            continue;
+                        }
+                        next.push((m, toks, cand.raw_log_prob, cand.guided_score, pid));
+                        parents.push(cand.row as u32);
+                        fed.push(cand.token);
+                        break;
+                    }
+                    if seen_d2_tokens.contains(&cand.token) {
+                        deferred.push(cand);
+                        continue;
+                    }
+                    let mut m = machine.clone();
+                    m.apply(vocab, Some(budget), cand.token)?;
+                    if m.dead_with(vocab, budget) {
+                        continue;
+                    }
+                    let mut toks = tokens.clone();
+                    toks.push(cand.token);
+                    if m.done() {
+                        finished.push((toks, cand.raw_log_prob));
+                        continue;
+                    }
+                    let sub_id = seen_d2_tokens.len() as u16;
+                    seen_d2_tokens.push(cand.token);
+                    let new_pid = ParticleId {
+                        pref_idx: pid.pref_idx,
+                        fam: pid.fam,
+                        sub: sub_id,
+                    };
+                    next.push((m, toks, cand.raw_log_prob, cand.guided_score, new_pid));
+                    parents.push(cand.row as u32);
+                    fed.push(cand.token);
+                }
+                for c in deferred {
+                    overflow.push(c);
+                }
+                while let Some(c) = heap.pop() {
+                    overflow.push(c);
+                }
+            } else {
+                let quota = group.diverse_floor;
+                let mut kept_here = 0usize;
+                while kept_here < quota && next.len() < width {
+                    let Some(cand) = heap.pop() else { break };
+                    if !cand.guided_score.is_finite() || !cand.raw_log_prob.is_finite() {
+                        continue;
+                    }
+                    let (machine, tokens, _, _, _) = &live[cand.row];
+                    let mut m = machine.clone();
+                    m.apply(vocab, Some(budget), cand.token)?;
+                    if m.dead_with(vocab, budget) {
+                        continue;
+                    }
+                    let mut toks = tokens.clone();
+                    toks.push(cand.token);
+                    if m.done() {
+                        finished.push((toks, cand.raw_log_prob));
+                        continue;
+                    }
+                    next.push((m, toks, cand.raw_log_prob, cand.guided_score, pid));
+                    parents.push(cand.row as u32);
+                    fed.push(cand.token);
+                    kept_here += 1;
+                }
+                while let Some(c) = heap.pop() {
+                    overflow.push(c);
+                }
             }
         }
     } else {
